@@ -23,6 +23,7 @@ SCENARIOS = {
     "ue-capability-hijacking": ("L3-14", "protocol-observation-emulation"),
     "uplink-credential-flood": ("L3-21", "protocol"),
     "nas-counter-desynchronization": ("L3-06", "protocol-result-emulation"),
+    "uplink-identifier-exposure": ("AN-02", "protocol-result-emulation"),
 }
 
 

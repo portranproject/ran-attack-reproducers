@@ -8,6 +8,11 @@
 # Linked worktrees
 .worktrees/
 
+# 우리가 만드는 생성물은 전부 여기 - 단말 설정, OAI 작업 트리, 실행 산출물
+/.local/
+# 사람이 고치는 단일 설정(가입자 키가 들어가므로 git 에 두지 않음)
+/conf/testbed.conf
+
 # Local run and build output
 /logs/
 /runs/

@@ -3,7 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-OAI=${OAI:-/root/OAI-normal-ue-w38}
+OAI=${OAI:-${TESTBED_LOCAL:-$ROOT/.local}/oai/normal-ue}
 EXPECT_COMMIT=1c2f4d3c2e68181cdef9f426d161163147ad4b77
 BUILD="$OAI/cmake_targets/ran_build/build"
 BIN="$BUILD/nr-uesoftmodem"
@@ -18,6 +18,7 @@ PATCHES=(
   "$ROOT/workloads/normal-ue/patch/normal-tun-suffix.patch"
   "$ROOT/workloads/normal-ue/patch/normal-reconnect-w38.patch"
   "$ROOT/workloads/normal-ue/patch/normal-safe-initial-ra.patch"
+  "$ROOT/workloads/normal-ue/patch/normal-ra-stagger-w38.patch"
 )
 
 [[ -n $OAI && $OAI != / ]] || { echo "안전하지 않은 OAI 경로입니다: $OAI" >&2; exit 1; }
@@ -25,6 +26,22 @@ for patch in "${PATCHES[@]}"; do
   [[ -f $patch && ! -L $patch ]] || { echo "패치가 없거나 심볼릭 링크입니다: $patch" >&2; exit 1; }
 done
 command -v ninja >/dev/null || { echo "ninja가 필요합니다" >&2; exit 1; }
+
+# 빌드 산출물이 이 패치 묶음으로 만들어진 것이면 그대로 쓴다. setup all 을 두 번 돌려도
+#	같은 결과여야 하므로, 패치가 적용된 트리를 로컬 변경으로 보고 거부하지 않음.
+#	판정 근거는 아래 검증과 같은 마커 검사임 - 목록을 두 곳에 적으면 어긋나므로 한 곳에 둠
+BIN_MARKERS=(RSS_SHARE_NUE RSS_BROKER_CONTROL_FILE OAI_NORMAL_TUN_SUFFIX NORMAL_UE_RECOVERY)
+if [[ -x $BIN && -f $DEVLIB ]]; then
+  reusable=1
+  for marker in "${BIN_MARKERS[@]}"; do
+    grep -aFq "$marker" "$BIN" || reusable=0
+  done
+  grep -aFq RSS_ZMQ_TX_WAIT_US "$DEVLIB" || reusable=0
+  if [[ $reusable == 1 ]]; then
+    echo "정상 UE 빌드 재사용: $BIN"
+    exit 0
+  fi
+fi
 
 RSS_CONF=/dev/null OAI="$OAI" EXPECT_COMMIT="$EXPECT_COMMIT" \
   "$ROOT/reproducers/rrc-signaling-storm/bin/rss-bootstrap"
@@ -53,7 +70,7 @@ git -C "$OAI" diff --check
 ( cd "$OAI/cmake_targets" && ./build_oai --nrUE -w ZMQ --ninja )
 
 [[ -x $BIN && -f $DEVLIB ]] || { echo "정상 UE 빌드 산출물이 없습니다" >&2; exit 1; }
-for marker in RSS_SHARE_NUE RSS_BROKER_CONTROL_FILE OAI_NORMAL_TUN_SUFFIX NORMAL_UE_RECOVERY; do
+for marker in "${BIN_MARKERS[@]}"; do
   grep -aFq "$marker" "$BIN" || { echo "정상 UE 바이너리에 마커가 없습니다: $marker" >&2; exit 1; }
 done
 grep -aFq RSS_ZMQ_TX_WAIT_US "$DEVLIB" \
@@ -66,4 +83,4 @@ for forbidden in 'UICC simulation: IMSI=' 'milenage output ik:'; do
     || { echo "바이너리에 가입자 또는 인증 비밀 로그가 남아 있습니다" >&2; exit 1; }
 done
 
-echo "정상 UE 5대용 OAI 빌드 완료: $BIN"
+echo "정상 UE OAI 빌드 완료: $BIN"   # 바이너리 하나로 몇 대든 돌림

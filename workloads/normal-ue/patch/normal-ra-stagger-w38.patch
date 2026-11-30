@@ -1,0 +1,54 @@
+diff --git a/openair2/LAYER2/NR_MAC_UE/nr_ue_scheduler.c b/openair2/LAYER2/NR_MAC_UE/nr_ue_scheduler.c
+--- a/openair2/LAYER2/NR_MAC_UE/nr_ue_scheduler.c
++++ b/openair2/LAYER2/NR_MAC_UE/nr_ue_scheduler.c
+@@ -7,6 +7,8 @@
+  */
+ 
+ #include <stdio.h>
++#include <stdlib.h>
++#include <time.h>
+ #include <math.h>
+ #include <pthread.h>
+ 
+@@ -2545,6 +2547,31 @@
+   return true; // success if we got at least one sdu
+ }
+ 
++/* normal_ra_stagger_withheld: 이 단말이 아직 최초 RA 를 시작하지 말아야 하는지 돌려줌.
++     이유: 한 셀을 나눠 쓰는 정상 단말을 한꺼번에 띄우면 전부 같은 순간에 RA 를 하고, 상향 허가가 늦게
++     오는 단말이 CU 의 마감(t300 + guard, OCUDU 기본 2000 ms) 안에 RRCSetupComplete 를 못 보냄.
++     그 단말은 RRCRelease 로 끊긴 뒤 다시 붙으므로 컨텍스트가 두 번 열림. 실측 2026-11-27: 정상 단말
++     6대에서 RRC 연결 10개, 그중 4개가 Msg4 만 받고 2.2초 뒤 해제됐음.
++     기존 --rss.phase_ms 로는 못 벌림. 그 값은 공격 단말이 Msg3 를 쏜 시각을 기준으로 세므로 공격 전에는
++     적용되지 않음.
++     환경 변수를 주지 않으면 지연 0 이라 같은 바이너리가 그대로 대조군임. 승인된 테스트베드 전용 */
++static bool normal_ra_stagger_withheld(int ue)
++{
++  const char *stagger = getenv("OAI_NORMAL_RA_STAGGER_MS");
++  if (!stagger || ue <= 0)
++    return false;
++  const long stagger_ms = strtol(stagger, NULL, 10);
++  if (stagger_ms <= 0)
++    return false;
++  static uint64_t first_call_ms;
++  struct timespec now_ts;
++  clock_gettime(CLOCK_MONOTONIC, &now_ts);
++  const uint64_t now_ms = (uint64_t)now_ts.tv_sec * 1000U + (uint64_t)now_ts.tv_nsec / 1000000U;
++  if (first_call_ms == 0)
++    first_call_ms = now_ms;
++  return now_ms - first_call_ms < (uint64_t)ue * (uint64_t)stagger_ms;
++}
++
+ void nr_ue_ul_scheduler(NR_UE_MAC_INST_t *mac, nr_uplink_indication_t *ul_info)
+ {
+   int cc_id = ul_info->cc_id;
+@@ -2552,7 +2579,8 @@
+   slot_t slot_tx = ul_info->slot;
+   RA_config_t *ra = &mac->ra;
+ 
+-  if (mac->state == UE_PERFORMING_RA && ra->ra_state == nrRA_UE_IDLE) {
++  if (mac->state == UE_PERFORMING_RA && ra->ra_state == nrRA_UE_IDLE
++      && !normal_ra_stagger_withheld(mac->ue_id)) {
+     init_RA(mac);
+     // perform the Random Access Resource selection procedure (see clause 5.1.2 and .2a)
+     ra_resource_selection(mac);

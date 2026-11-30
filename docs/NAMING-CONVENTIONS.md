@@ -23,7 +23,7 @@
 
 | 예외 항목 | 실제 상태 | 종속·제약 근거 |
 |---|---|---|
-| `reproducers/` 평면 배치 | L3 7종과 AN 6종이 `reproducers/` 아래 같은 깊이에 공존 (현 단계 구조 유지, 오너 결정 #2) | `tools/ctl.sh:69-81`, `reproctl.py:176` (`reproducers/*/reproducer.json`) |
+| `reproducers/` 평면 배치 | L3 7종, 라이브 `AN-02`, AN 회귀 fixture 5종이 `reproducers/` 아래 같은 깊이에 공존 (현 단계 구조 유지, 오너 결정 #2) | `tools/ctl.sh:69-81`, `reproctl.py:176` (`reproducers/*/reproducer.json`) |
 | `uplink-imsi-extractor/` vs `uplink-identifier-exposure` (`AN-02`) | 디렉터리/`module`은 `uplink-imsi-extractor`, `reproducer.json` `id`는 `uplink-identifier-exposure`; `tools/ctl.sh`는 폴더명을 거부하고 `an-02`·`uplink-identifier-exposure`·`uplink-imsi`만 허용 | `tools/ctl.sh:30,77`, `reproctl.py:145` |
 | `rrc-signaling-storm/` vs `rrc-context-exhaustion` vs `rrc-storm` (`L3-01-V`) | 디렉터리 `rrc-signaling-storm`, manifest `id` `rrc-context-exhaustion`, `tools/ctl.sh` 기본 ID `rrc-storm`, 스크립트 접두어 `rss-*` | `tools/ctl.sh:20,71,111,343`, `integration.lock.json` |
 | `downlink-imsi-extractor/` vs `downlink-identifier-exposure` vs `downlink-imsi` (`L3-24`) | 디렉터리 `downlink-imsi-extractor`, manifest `id` `downlink-identifier-exposure`, `tools/ctl.sh` 기본 ID `downlink-imsi` | `tools/ctl.sh:25,75,348`, `integration.lock.json` |

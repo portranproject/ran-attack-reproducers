@@ -5,8 +5,8 @@
 ## 실행 전 필수 규칙
 
 1. 사람과 AI 모두 [docs/E2E-EXECUTION-GUIDE.md](docs/E2E-EXECUTION-GUIDE.md)의 공식 토폴로지와 runner만 사용한다.
-2. 개별 모듈은 `./tools/ctl.sh doctor --profile <환경>`, 정상 UE 5대 통합 실행은 `./tools/ctl.sh same-cell doctor --profile <환경>`이 실패하면 중단한다. OAI 바이너리 직접 실행이나 `/tmp` 수동 스크립트로 대체하지 않는다.
-3. L3 7종 정상 UE 통합 자격은 `./tools/ctl.sh same-cell run` 또는 `./tools/ctl.sh same-cell campaign l3-live --sets 3 --count 5 --enable`만 사용한다. 같은 CU·DU 인스턴스와 셀 식별자를 유지한 채 phase마다 DU·broker·UE 프로세스를 cold-start하고 CU·코어·dashboard는 유지한다.
+2. 개별 모듈은 `./tools/ctl.sh doctor --profile <환경>`, 정상 UE 풀 통합 실행은 `./tools/ctl.sh same-cell doctor --profile <환경>`이 실패하면 중단한다. OAI 바이너리 직접 실행이나 `/tmp` 수동 스크립트로 대체하지 않는다.
+3. 정상 UE 통합 자격은 `./tools/ctl.sh same-cell run` 또는 `./tools/ctl.sh same-cell campaign l3-live|eval-live --sets 3 --enable`만 사용한다. `l3-live`는 L3 7종 회귀 묶음이고, `eval-live`는 최종 평가 묶음(L3-14를 빼고 AN-02를 넣은 7종)이다. 같은 CU·DU 인스턴스와 셀 식별자를 유지한 채 phase마다 DU·broker·UE 프로세스를 cold-start하고 CU·코어·dashboard는 유지한다.
 4. `run.sh`, `tools/ctl.sh`, `tools/reproctl.py` 등 핵심 파일은 `integration.lock.json`에 SHA-256이 고정돼 있다. ZIP/복사본이나 추적 파일 수정 상태에서는 자격 실행을 진행하지 않는다.
 5. 과거 개별 자격(L3-01-O 2프로세스×5 UE, L3-20 direct 2-cell 등)을 `same-cell` 자격으로 바꿔 적지 않고, `p1`·`p5` 자격을 `p4`·`OTA` 자격으로 복사하지 않는다.
 
@@ -21,7 +21,9 @@
 
 - **L3 7종 `p1` same-cell 자격 (`p1q9-20261119`)**: L3-01-V, L3-01-O, L3-20, L3-21, L3-24, L3-14, L3-06 전 종이 정상 UE 5대와 같은 셀에서 `control → active` 3세트(총 42/42) 통과. → [p1 자격 기록](artifacts/p1-clean-origin-live-e2e-20261119/README.md)
 - **L3 7종 `p5` 자격**: 5종 live E2E 요약([2026-11-17 요약](artifacts/p5-live-e2e-five-20261117/README.md)), L3-21 same-cell([p5-l3-21](reproducers/uplink-dos/artifacts/p5-l3-21-live-same-cell-20261116/README.md)), L3-06 live([p5-live-result](reproducers/nas-counter-desynchronization/artifacts/p5-live-result-20261117/README.md)) 모두 3/3 통과. OTA는 전원 `pending`.
-- **AN 6종 (`AN-01`, `AN-06a`, `AN-02`, `AN-04`, `AN-07`, `AN-08`)**: 공격 1.0 자격 범위 밖의 `detector-input-emulation` 회귀 fixture. → [replay 기록](artifacts/production-detector-rule-replay-20261112/README.md)
+- **상향 식별자 노출 (`AN-02`)**: 단말 5대가 등록 요청의 `5G-TMSI` 와 RRC 의 `ng-5G-S-TMSI-Part1` 에 망이
+  모르는 값을 실어 AMF 가 SUCI 를 요구하게 만드는 `protocol-result-emulation` 모듈. → [uplink-imsi-extractor](reproducers/uplink-imsi-extractor/README.md)
+- **AN 5종 (`AN-01`, `AN-06a`, `AN-04`, `AN-07`, `AN-08`)**: 공격 1.0 자격 범위 밖의 `detector-input-emulation` 회귀 fixture. → [replay 기록](artifacts/production-detector-rule-replay-20261112/README.md)
 
 ## 저장소·문서 안내
 
@@ -34,7 +36,7 @@
 | 공격 카탈로그·주장 한계·레퍼런스 | [docs/ATTACK-CATALOG.md](docs/ATTACK-CATALOG.md) ([주장과 한계](docs/ATTACK-CATALOG.md#주장과-한계)), [docs/ATTACK-REFERENCES.md](docs/ATTACK-REFERENCES.md) |
 | 모듈 추가·명명 규칙 | [docs/NEW-MODULE-GUIDE.md](docs/NEW-MODULE-GUIDE.md), [docs/NAMING-CONVENTIONS.md](docs/NAMING-CONVENTIONS.md) |
 | 모듈별 상세 구현·계약 | [reproducers/README.md](reproducers/README.md), 각 `reproducers/<attack>/README.md`·`reproducer.json` |
-| 정상 UE 5대 풀·broker | [workloads/normal-ue/README.md](workloads/normal-ue/README.md) |
+| 정상 UE 풀·broker | [workloads/normal-ue/README.md](workloads/normal-ue/README.md) |
 | 봉인 증거·이력·RSS 연구 문서 | [artifacts/README.md](artifacts/README.md), [docs/history/README.md](docs/history/README.md) (`testbed-checklist.md`, `testbed-limitations.md`), `docs/research/` ([comparison-5g.md](docs/research/comparison-5g.md)·[design.md](docs/research/design.md)·[methodology.md](docs/research/methodology.md)·[rss-landscape.md](docs/research/rss-landscape.md)·[rss-theory.md](docs/research/rss-theory.md)·[tool-survey.md](docs/research/tool-survey.md)) |
 
 ## 문서·보안·증거 원칙

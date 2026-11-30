@@ -51,7 +51,10 @@ UE_CONTEXT_NORMAL_COUNT=6
 #	정상 10대에서 부하 29, 봉우리 64 / 정상 6대에서 81~113). 늘리는 쪽은 반증됐으므로
 #	줄이는 쪽을 씀
 UE_CONTEXT_NORMAL_COUNT_HIGH=3
-SAME_CELL_HOUR_GUARD=${SAME_CELL_HOUR_GUARD:-1}
+# 정각 회전 회피 대기. 기본은 끔 - 켜면 실행마다 최대 한 시간의 남은 시간만큼 멈추고,
+#	그 대기는 회전 파일을 이어 읽지 못하는 검증기를 위한 우회임(이어 읽는 쪽은
+#	verify_live_e2e.py 의 join_rotated_jsonl). 1 로 켜면 정각을 걸칠 실행을 다음 정각+10초로 미룸
+SAME_CELL_HOUR_GUARD=${SAME_CELL_HOUR_GUARD:-0}
 SAME_CELL_HOUR_GUARD_MARGIN_S=${SAME_CELL_HOUR_GUARD_MARGIN_S:-360}
 
 fail() { echo "ctl.sh: $*" >&2; exit 2; }

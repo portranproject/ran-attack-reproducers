@@ -46,7 +46,7 @@
       "reproducers/uplink-imsi-extractor/bin/uplink-imsi-run": "1c5ca499e14c1d16840b75870e508ccbac1b9d6816bce47c28d1ea801814c274",
       "run.sh": "76f4a3edeae85d2a096447e304751730efb16ac9dc5f2f33cd33f27de2205213",
       "tests/test_reference_ctl.py": "b2df25eed4e410a31dc9487d727ad4b53435c983a97146e90c2510029144043b",
-      "tools/ctl.sh": "07f65a5241c29341b9ddee4203d53894dfa35a38ec82af8e9e48387a136b90f3",
+      "tools/ctl.sh": "00709ce4b8d31377bdcc15fb506a745bd6b45c9746cfd20931144223367cb709",
       "tools/p5-live-e2e": "3900391a5d745028b7b2878d936d8bcd62bab2fe7b4d5e34f4a2e0225a5f74fc",
       "tools/reproctl.py": "9ffbf51a65b4d26d21f095465b4239a0f6c6aaaeb8e34b66536b9323b0a04b8c",
       "tools/verify_live_e2e.py": "82a3a5d847eb4022c1a0bcf6a96fa898c73e52dda9e07aef45de8ee9ae028e92",

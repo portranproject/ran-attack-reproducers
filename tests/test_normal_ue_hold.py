@@ -195,7 +195,7 @@ normal_hold {seconds} pre
 
     def test_hour_guard_waits_only_when_the_run_could_cross_the_hour(self):
         ctl = CTL.read_text()
-        self.assertIn("SAME_CELL_HOUR_GUARD=${SAME_CELL_HOUR_GUARD:-1}", ctl)
+        self.assertIn("SAME_CELL_HOUR_GUARD=${SAME_CELL_HOUR_GUARD:-0}", ctl)
         self.assertIn("SAME_CELL_HOUR_GUARD_MARGIN_S=${SAME_CELL_HOUR_GUARD_MARGIN_S:-360}", ctl)
         verify = (ROOT / "tools/verify_live_e2e.py").read_text()
         self.assertIn("HOUR_GUARD_WAIT_STARTED_AT", verify)

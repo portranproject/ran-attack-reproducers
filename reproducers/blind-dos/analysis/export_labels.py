@@ -24,6 +24,8 @@ EFFECTS = {"binding_changed", "pdu_session_deactivated", "ue_context_released"}
 SERVICE_PHASES = {"before", "during", "recovery", "after"}
 ROLES = {"target_owner_existing", "attacker_new", "infrastructure"}
 NETWORK_EVENTS = EFFECTS | {"identity_reached", "observation", "process_crash", "forced_kill"}
+# 망 쪽(N2, AMF 로그)에서만 읽을 수 있는 칸. external 모드에서는 null 이어야 함
+NETWORK_SIDE_BOOLS = ("exact_join", "target_owner_state_effect")
 VERDICT_BOOLS = (
     "infrastructure_valid", "victim_service_before", "victim_service_loss",
     "victim_service_after", "target_stable", "exact_join",
@@ -131,8 +133,14 @@ def validate_snapshot(path, run_id, label):
     part1, part2 = split_5g_s_tmsi(target)
     if value.get("part1") != part1 or value.get("part2") != part2:
         fail(f"{label} Part1/Part2 do not reconstruct target_5g_s_tmsi")
-    nonnegative_integer(value.get("ran_ue_ngap_id"), f"{label} ran_ue_ngap_id")
-    nonnegative_integer(value.get("amf_ue_ngap_id"), f"{label} amf_ue_ngap_id")
+    # 망 쪽을 누가 관측했는가. external-detector 면 NGAP ID 짝을 이 저장소가 받지 않으므로
+    # null 이어야 함. 값이 들어 있으면 측정하지 않은 것을 적은 것이라 거부함
+    if value.get("network_side_observed_by") == "external-detector":
+        if value.get("ran_ue_ngap_id") is not None or value.get("amf_ue_ngap_id") is not None:
+            fail(f"{label} external 모드에서는 NGAP ID 가 null이어야 합니다")
+    else:
+        nonnegative_integer(value.get("ran_ue_ngap_id"), f"{label} ran_ue_ngap_id")
+        nonnegative_integer(value.get("amf_ue_ngap_id"), f"{label} amf_ue_ngap_id")
     nonnegative_integer(value.get("captured_realtime_ns"), f"{label} captured_realtime_ns")
     region = nonnegative_integer(value.get("amf_region_id"), f"{label} amf_region_id")
     if region > 0xFF:
@@ -347,6 +355,7 @@ def evaluate_run(run_dir):
     joined_effects = [row for row in effects if service["first_loss_ns"] is None
                       or row["realtime_ns"] <= service["first_loss_ns"]]
     target_effect = bool(joined_effects)
+    external = os.environ.get("CU_EVIDENCE", "cu-remote") == "external"
     return {
         "schema_version": VERDICT_SCHEMA,
         "run_id": run_id,
@@ -356,8 +365,11 @@ def evaluate_run(run_dir):
         "victim_service_loss": service["loss"],
         "victim_service_after": service["after"],
         "target_stable": target_stable,
-        "exact_join": target_effect,
-        "target_owner_state_effect": target_effect,
+        # 망 쪽 효과는 AMF 로그와 N2 에서만 읽을 수 있음. external 모드에서는 이 호스트에
+        # 그 둘이 없으므로 false 가 아니라 null 로 둔다 - false 는 "봤는데 효과가 없었다" 는
+        # 뜻이고 그것은 측정하지 않은 것을 단정하는 것임. 판정은 CU 의 탐지 엔진이 낸다
+        "exact_join": None if external else target_effect,
+        "target_owner_state_effect": None if external else target_effect,
         "same_victim_recovery": service["recovery"] and service["same_pid"]
                                 and service["counts_advanced"]
                                 and run.get("recovery_method")
@@ -371,8 +383,19 @@ def normalize_verdict(value, run_id, mode, label="verdict.json"):
     if not isinstance(value, dict) or value.get("schema_version") != VERDICT_SCHEMA \
             or value.get("run_id") != run_id or value.get("mode") != mode:
         fail(f"{label} has inconsistent schema, run_id, or mode")
-    if any(type(value.get(field)) is not bool for field in VERDICT_BOOLS):
-        fail(f"{label} is missing a boolean verdict field")
+    external = os.environ.get("CU_EVIDENCE", "cu-remote") == "external"
+    # 망 쪽 두 칸은 external 모드에서 null 이다(이 호스트에 N2 와 AMF 로그가 없음).
+    # 그 모드에서는 null 만 허용하고, 그 밖에는 bool 만 허용한다
+    for field in VERDICT_BOOLS:
+        if external and field in NETWORK_SIDE_BOOLS:
+            # 칸이 있는지를 따로 본다. get 으로만 보면 칸을 뺀 생산자가 이 검사를 지나고
+            # 아래 색인에서 KeyError 로 끝난다 - "측정하지 않음" 과 "칸이 없음" 은 다른 것이다
+            if field not in value:
+                fail(f"{label} {field} must be present and null, not omitted")
+            if value[field] is not None:
+                fail(f"{label} {field} must be null when the network side is not observed here")
+        elif type(value.get(field)) is not bool:
+            fail(f"{label} is missing a boolean verdict field")
     for field in ("crash_count", "forced_kill_count"):
         nonnegative_integer(value.get(field), f"{label} {field}")
     return {
@@ -413,18 +436,21 @@ def write_verdict(run_dir, output=None):
 
 
 def _phase_passed(verdict):
+    # 망 쪽 두 칸이 null 인 모드에서는 그 두 칸을 판정에서 뺀다. blind-run 의 합격 식과
+    # 같은 규율이어야 함 - 다르면 재생 대조가 분류를 반박한다
+    external = os.environ.get("CU_EVIDENCE", "cu-remote") == "external"
     if not verdict["infrastructure_valid"] or verdict["crash_count"] \
             or verdict["forced_kill_count"]:
         return False
     if verdict["mode"] == "control":
         return verdict["victim_service_before"] and verdict["victim_service_after"] \
             and not verdict["victim_service_loss"] \
-            and not verdict["target_owner_state_effect"]
-    return all(verdict[field] for field in (
-        "victim_service_before", "victim_service_loss", "victim_service_after",
-        "target_stable", "exact_join", "target_owner_state_effect",
-        "same_victim_recovery",
-    ))
+            and (external or not verdict["target_owner_state_effect"])
+    fields = ["victim_service_before", "victim_service_loss", "victim_service_after",
+              "target_stable", "same_victim_recovery"]
+    if not external:
+        fields += list(NETWORK_SIDE_BOOLS)
+    return all(verdict[field] for field in fields)
 
 
 def validate_final(run_dir):

@@ -40,6 +40,10 @@ RFC3339 = re.compile(
     r"(?:\.(?P<fraction>\d{1,9}))?(?P<zone>Z|[+-]\d{2}:\d{2})"
 )
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+# 망 쪽(N2) 관측을 이 저장소가 하는가. external 은 하지 않음 - NGAP 은 CU 와 AMF 사이의 와이어라
+# DU 에서 뜰 수 없고, 그 시각은 CU 에서 따로 돌고 있는 계측기와 탐지 엔진이 냄.
+# 피해 단말의 5G-S-TMSI 는 단말 로그에서 읽으므로 두 모드가 같음
+EXTERNAL_NETWORK_VIEW = os.environ.get("CU_EVIDENCE", "cu-remote") == "external"
 OAI_IMSI = re.compile(r"\bimsi\s*=\s*([\"'])(?P<imsi>[0-9]{15})\1\s*;", re.I)
 SUCI = re.compile(
     r"suci-[0-9]+-(?P<mcc>[0-9]{3})-(?P<mnc>[0-9]{2,3})-"
@@ -317,10 +321,15 @@ def snapshot(args):
     victim_imsi = imsi_matches[0].group("imsi")
     if not 0 <= args.amf_region_id <= 0xFF:
         fail("AMF region ID is out of range")
-    amf_text = regular_text(args.amf_raw, "AMF raw slice")
+    amf_text = "" if EXTERNAL_NETWORK_VIEW else regular_text(args.amf_raw, "AMF raw slice")
     target, amf_set, pointer, m_tmsi, source_line = parse_victim_guti(victim_text)
 
-    if args.phase == "before":
+    if EXTERNAL_NETWORK_VIEW:
+        # NGAP ID 짝은 AMF 로그에서만 얻을 수 있음. 공격은 그 값을 쓰지 않으므로 null 로 둔다
+        ids = {"ran_ue_ngap_id": None, "amf_ue_ngap_id": None}
+        mapping_counts = None
+        material = source_line
+    elif args.phase == "before":
         ids, mapping_counts = select_victim_mapping(
             parse_amf(amf_text, victim_imsi), target
         )
@@ -357,7 +366,9 @@ def snapshot(args):
         "part2": part2,
         "ran_ue_ngap_id": ids["ran_ue_ngap_id"],
         "amf_ue_ngap_id": ids["amf_ue_ngap_id"],
-        "mapping_counts": mapping_counts if args.phase == "before" else before.get("mapping_counts"),
+        "mapping_counts": (mapping_counts if (EXTERNAL_NETWORK_VIEW or args.phase == "before")
+                           else before.get("mapping_counts")),
+        "network_side_observed_by": "external-detector" if EXTERNAL_NETWORK_VIEW else "this-repository",
         "captured_realtime_ns": time.time_ns(),
         "source_sha256": sha256(material),
     })
@@ -373,7 +384,11 @@ def normalize(args):
         rows = [meta_row(source, raw)]
         if source == "amf":
             rows.extend(parse_amf(raw))
-            if not any(row["event"] == "initial_ue_message" for row in rows):
+            # external 모드에서는 AMF 와 CU 로그가 이 호스트에 없어 조각이 비어 있다.
+            # 비어 있음을 결함으로 보지 않고, meta 행만 남겨 "보지 않았음" 이 기록에 남게 함.
+            # 망 쪽 판정은 CU 에서 돌고 있는 탐지 엔진이 낸다
+            if not EXTERNAL_NETWORK_VIEW and not any(
+                    row["event"] == "initial_ue_message" for row in rows):
                 fail("AMF slice has no InitialUEMessage")
         elif source == "cu":
             rows.extend(parse_cu(raw))
@@ -412,15 +427,20 @@ def network_events(args):
     if before.get("target_5g_s_tmsi") != target \
             or not RUN_ID.fullmatch(str(before.get("owner_id", ""))):
         fail("before snapshot has an invalid target owner")
-    for field, maximum in (("ran_ue_ngap_id", (1 << 32) - 1),
-                           ("amf_ue_ngap_id", (1 << 40) - 1)):
-        value = before.get(field)
-        if type(value) is not int or not 0 <= value <= maximum:
-            fail(f"before snapshot has an invalid {field}")
-    amf_rows = load_jsonl(args.amf_log, "normalized AMF log")
-    if any(row.get("schema") != SCHEMA or row.get("source") != "amf"
-           for row in amf_rows):
-        fail("normalized AMF log has an invalid row")
+    if EXTERNAL_NETWORK_VIEW:
+        if before.get("ran_ue_ngap_id") is not None or before.get("amf_ue_ngap_id") is not None:
+            fail("external 모드에서는 before snapshot 의 NGAP ID 가 null이어야 합니다")
+        amf_rows = []
+    else:
+        for field, maximum in (("ran_ue_ngap_id", (1 << 32) - 1),
+                               ("amf_ue_ngap_id", (1 << 40) - 1)):
+            value = before.get(field)
+            if type(value) is not int or not 0 <= value <= maximum:
+                fail(f"before snapshot has an invalid {field}")
+        amf_rows = load_jsonl(args.amf_log, "normalized AMF log")
+        if any(row.get("schema") != SCHEMA or row.get("source") != "amf"
+               for row in amf_rows):
+            fail("normalized AMF log has an invalid row")
     commits = load_jsonl(
         args.attacker_events, "attacker events", allow_empty=args.mode == "control"
     )

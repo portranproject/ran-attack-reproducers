@@ -43,12 +43,14 @@
 ./tools/ctl.sh run rrc-storm attack rrc-atk-01 --profile p5 --enable
 ./tools/ctl.sh campaign rrc-storm rrc-camp-01 --profile p5 --enable
 
-# 정상 UE 5대 same-cell E2E 실행 (p1/p5)
+# 정상 UE 풀과 같은 셀에서 same-cell E2E 실행 (p1/p5)
 ./tools/ctl.sh same-cell run rrc-storm --profile p1 --mode control --run-id sc-rrc-ctrl-1
 ./tools/ctl.sh same-cell run rrc-storm --profile p1 --mode attack --run-id sc-rrc-atk-1 --enable
 ```
 
 `tools/ctl.sh same-cell run`은 내부적으로 `bin/rss-broker-witness`(`BROKER_WITNESS_MULTI_RU=1`, 공격 6프로세스×2 UE + 정상 UE 5대 독립 virtual RU)와 `workloads/normal-ue/tools/same_cell_broker.py`를 `tools/p5-live-e2e`로 감싸 실행한다.
+`--du-only` 를 주면 그 감싸기를 건너뛰고 DU 에서만 돌린다. 그때 탐지 판정은 CU 에서 따로
+돌고 있는 계측기와 탐지 엔진이 내므로 이 저장소는 증거를 수집하지 않는다.
 
 ### 직접 실행 (`bin/`)
 
@@ -71,6 +73,27 @@ bin/rss-report --since HH:MM:SS --until HH:MM:SS [--jsonl attempts.jsonl]
 - **attack (단독/same-cell E2E)**: `attempts` > 0 및 Msg5 0건, UE/DU exact F1AP/HARQ-ACK 조인(`du_ack_join=matched`, `canonical_a=true`), TeleRAN 100 ms / gap 0 / KPM 존재, production detector `L3-01-V` RAISE 1건, dashboard 수락 ≥ 1건·거절 0건, same-cell 정상 UE 5대 전후 ping 5/5 성공.
 - **campaign**: 고정 순서 `control → attack` 3세트 모두 통과(control 경보 0건, attack 경보 1건).
 - **무결성 검증**: `python3 analysis/evidence_manifest.py verify <run-dir> --require-matched` 및 `check_sensitive_artifacts.py` 통과.
+
+## 등급 (`--severity medium|high`)
+
+`L3-01-V` 의 high 는 어느 주기의 단말 컨텍스트 수가 셀 용량의 0.9 배를 넘을 때 섬
+(용량 96 이면 87). 그 수를 올리는 것은 공격 단말의 재시도 속도이고, 그 속도는 DU 의 CPU 에
+묶여 있음. 그래서 high 는 공격 단말을 늘리고 정상 단말을 줄임.
+
+| | medium | high |
+|---|---|---|
+| 프로세스 x 공격 단말 | 6 x 1 | 6 x 3 |
+| 정상 단말 | 6 | 3 |
+
+정상 단말을 늘리는 쪽은 반대로 작용함 - 상시 컨텍스트는 늘지만 폭주가 느려져 봉우리가
+내려감(실측 2026-11-30 c6i.2xlarge: 정상 10대에서 봉우리 64, 6대에서 76~113, 3대에서 102~120).
+증인 단말의 상한은 10대임. 그 이상은 패치된 단말이 `Assertion (10 >= nrue_ru_count)` 로 죽음.
+
+등급을 확인할 때 `ALERT RAISE` 만 보지 말 것. 등급은 사건이 난 주기의 값으로 정해지므로
+high 는 `ALERT UPDATE` 줄에 나옴(실측 2026-11-30: `RAISE uectx=26/96 severity=medium` 뒤
+`UPDATE uectx=88/96 severity=high`, 그 구간 봉우리 109). 끝점이 15개를 넘는 구성에서는
+`AUTH_STALL_CELL_DIAGNOSTIC_MAX_ENDPOINTS` 와 `NORMAL_UE_BROKER_MAX_ENDPOINTS` 를 실행에 직접
+넘길 것 - 실행 스크립트가 내보내도 브로커까지 전달되지 않음.
 
 ## 한계 및 금지 주장
 

@@ -88,7 +88,14 @@ fail() { echo "nas-counter-desync-run: $*" >&2; exit 2; }
 for value in "$READY_TIMEOUT_S" "$UE_TIMEOUT_S" "$POST_EVENT_S"; do
   [[ $value =~ ^[1-9][0-9]*$ ]] || fail "timeout 값은 양의 정수여야 합니다"
 done
-for file in "$OAI_BIN" "$UE_CFG" "$UECAP" "$SSH_KEY" "$NAS_DESYNC_PATCH"; do
+# 탐지 판정을 어디서 얻는가. cu-remote 는 이 러너가 CU 의 계측기와 탐지기를 직접 띄우고 끄는
+# 모드임. external 은 CU 에서 이미 돌고 있는 것이 판정을 내므로 CU 에 접속하지 않고 단말 쪽만 측정함
+CU_EVIDENCE=${CU_EVIDENCE:-cu-remote}
+[[ $CU_EVIDENCE == cu-remote || $CU_EVIDENCE == external ]] \
+  || fail "CU_EVIDENCE 는 cu-remote 또는 external 이어야 합니다: $CU_EVIDENCE"
+CU_EVIDENCE_FILES=()
+[[ $CU_EVIDENCE != cu-remote ]] || CU_EVIDENCE_FILES=("$SSH_KEY")
+for file in "$OAI_BIN" "$UE_CFG" "$UECAP" ${CU_EVIDENCE_FILES[@]+"${CU_EVIDENCE_FILES[@]}"} "$NAS_DESYNC_PATCH"; do
   [[ -f $file && ! -L $file ]] || fail "필수 일반 파일이 없습니다: $file"
 done
 [[ -x $OAI_BIN ]] || fail "OAI_BIN은 실행 가능해야 합니다"
@@ -256,12 +263,14 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-cu "pgrep -x ocu >/dev/null && test \"\$(docker inspect -f '{{.State.Health.Status}}' '$CORE_CONTAINER')\" = healthy" \
-  || fail "CU 또는 코어가 준비되지 않았습니다"
-CU_START_UTC=$(cu 'date -u +%Y-%m-%dT%H:%M:%S.%NZ') || fail "CU 시각을 읽을 수 없습니다"
-CU_OFFSET=$(cu "stat -c %s '$CU_LOG'") || fail "CU 로그 오프셋을 읽을 수 없습니다"
-[[ $CU_OFFSET =~ ^[0-9]+$ ]] || fail "CU 로그 오프셋이 잘못됐습니다"
-start_live
+if [[ $CU_EVIDENCE == cu-remote ]]; then
+  cu "pgrep -x ocu >/dev/null && test \"\$(docker inspect -f '{{.State.Health.Status}}' '$CORE_CONTAINER')\" = healthy" \
+    || fail "CU 또는 코어가 준비되지 않았습니다"
+  CU_START_UTC=$(cu 'date -u +%Y-%m-%dT%H:%M:%S.%NZ') || fail "CU 시각을 읽을 수 없습니다"
+  CU_OFFSET=$(cu "stat -c %s '$CU_LOG'") || fail "CU 로그 오프셋을 읽을 수 없습니다"
+  [[ $CU_OFFSET =~ ^[0-9]+$ ]] || fail "CU 로그 오프셋이 잘못됐습니다"
+  start_live
+fi
 
 if (( MANAGE_RAN )); then
   "$DU_CTL" start >"$OUT/du-start.log" 2>&1 9>&- || fail "DU 시작에 실패했습니다"
@@ -292,12 +301,14 @@ if (( SAME_CELL_PRESTART )); then
   done
 fi
 
-started=$SECONDS
-until cu "grep -Fq 'client connected' '$CU_OUT/detector.stderr'"; do
-  kill -0 "$UE_PID" 2>/dev/null || fail "UE가 계측 연결 전에 종료됐습니다"
-  (( SECONDS - started < READY_TIMEOUT_S )) || fail "계측기→탐지기 live 연결이 시간 초과했습니다"
-  sleep .2
-done
+if [[ $CU_EVIDENCE == cu-remote ]]; then
+  started=$SECONDS
+  until cu "grep -Fq 'client connected' '$CU_OUT/detector.stderr'"; do
+    kill -0 "$UE_PID" 2>/dev/null || fail "UE가 계측 연결 전에 종료됐습니다"
+    (( SECONDS - started < READY_TIMEOUT_S )) || fail "계측기→탐지기 live 연결이 시간 초과했습니다"
+    sleep .2
+  done
+fi
 if [[ -n $SAME_CELL_READY_FILE ]]; then
   started=$SECONDS
   until [[ -f $SAME_CELL_READY_FILE && ! -L $SAME_CELL_READY_FILE ]]; do
@@ -357,7 +368,14 @@ printf '%s\n' "$UE_STATUS" >"$OUT/ue.exit"
 (( UE_STATUS == 0 )) || fail "UE가 비정상 종료했습니다: status=$UE_STATUS"
 stop_live
 collect_network_logs
-cp "$OUT/live/detector-input.jsonl" "$OUT/observations.jsonl"
+if [[ $CU_EVIDENCE == cu-remote ]]; then
+  cp "$OUT/live/detector-input.jsonl" "$OUT/observations.jsonl"
+else
+  # 봉인 계약이 이 이름을 요구하므로 빈 파일로 둠. 빈 것과 "보지 않았음" 이 같은 모양이 되지 않게
+  # verdict 의 cu_evidence 와 detection_view 가 어디서 판정했는지 말함
+  : >"$OUT/observations.jsonl"
+fi
+export CU_EVIDENCE
 python3 "$ROOT/analysis/verify_live.py" "$OUT" "$MODE" "$RUN_ID" \
   "$OAI_BIN" "$UE_CFG" "$UECAP" "$NAS_DESYNC_PATCH"
 mkdir -m 700 "$FINAL"

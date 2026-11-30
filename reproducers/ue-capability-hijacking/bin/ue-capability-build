@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OAI=${OAI:-/root/OAI-ue-capability-w38}
+OAI=${OAI:-${TESTBED_LOCAL:-$(cd "$ROOT/../.." && pwd)/.local}/oai/ue-capability}
 EXPECT_COMMIT=${EXPECT_COMMIT:-6d6782b48484efd935c14e834832032743f9b138}
 PATCH=${PATCH:-$ROOT/patch/ue-capability-injection-w38.patch}
 SAME_CELL_GATE_PATCH=${SAME_CELL_GATE_PATCH:-$ROOT/../../workloads/normal-ue/patch/same-cell-ra-gate-w38.patch}

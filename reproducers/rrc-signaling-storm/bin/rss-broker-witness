@@ -100,6 +100,8 @@ BROKER_ATTACK_START_STRIDE_MS=${BROKER_ATTACK_START_STRIDE_MS:-0}
 BROKER_ATTACK_PHASE_MS=${BROKER_ATTACK_PHASE_MS:-0}
 BROKER_ATTACK_UES_PER_PROCESS=${BROKER_ATTACK_UES_PER_PROCESS:-1}
 BROKER_WITNESS_UES=${BROKER_WITNESS_UES:-1}
+# 정상 풀의 최초 RA 를 대당 이 간격으로 벌린다(증인 프로세스에만 적용). 0 이면 벌리지 않는다
+BROKER_NORMAL_RA_STAGGER_MS=${BROKER_NORMAL_RA_STAGGER_MS:-1000}
 BROKER_WITNESS_RSS=${BROKER_WITNESS_RSS:-1}
 BROKER_WITNESS_MULTI_RU=${BROKER_WITNESS_MULTI_RU:-0}
 BROKER_NORMAL_POOL_QUALIFICATION=${BROKER_NORMAL_POOL_QUALIFICATION:-0}
@@ -116,7 +118,10 @@ BROKER_START_GNB_LAST=${BROKER_START_GNB_LAST:-0}
 BASELINE_READY_FILE=${LIVE_E2E_BASELINE_READY_FILE:-}
 OBSERVATION_READY_FILE=${LIVE_E2E_OBSERVATION_READY_FILE:-}
 MULTI_RU_CONFIG=${MULTI_RU_CONFIG:-$HERE/../authentication-timeout-exhaustion/analysis/multi_ru_config.py}
-if (( BROKER_NORMAL_POOL_QUALIFICATION )); then
+# 정상 단말 풀이 도는 데 필요한 값이므로 자격 기록을 남기는지와 무관하게 옮긴다.
+#	이 값들은 profile-du.conf 가 NORMAL_UE_ 접두사로만 정의하므로, 옮기지 않으면
+#	아래 GNB_*_CMD 관문에서 멈춘다
+if (( BROKER_NORMAL_POOL_QUALIFICATION || BROKER_WITNESS_MULTI_RU )); then
   BROKER_ATTACK_UE_BIN=${NORMAL_UE_ATTACK_BIN:-$BROKER_ATTACK_UE_BIN}
   GNB_CONFIG=${NORMAL_UE_GNB_CONFIG:-$GNB_CONFIG}
   GNB_STOP_CMD=${NORMAL_UE_GNB_STOP_CMD:-$GNB_STOP_CMD}
@@ -211,10 +216,20 @@ fi
 NORMAL_RECOVERY_DEADLINE_S=90
 NORMAL_REQUIRED_DURATION_MS=0
 if (( BROKER_NORMAL_POOL_QUALIFICATION )); then
-  [[ $BROKER_ATTACK_PROCESSES == 6 && $BROKER_ATTACK_UES_PER_PROCESS == 2
-     && $BROKER_WITNESS_MULTI_RU == 1 && $BROKER_WITNESS_UES == 5
+  # 증인 대수는 테스트베드 설정의 정상 단말 수에서 온다. 기본값 5 는 종전 봉인 기록의 대수이고,
+  # 다른 대수로 돌릴 때는 호출자가 이 변수를 넘겨야 한다. 실제 대수는 자격 기록의
+  # normal_pool.ues 와 topology.witness.ues_per_process 에 그대로 적히므로, 같은 자격 이름이
+  # 몇 대였는지는 기록에서 가릴 수 있다
+  BROKER_NORMAL_POOL_WITNESS_UES=${BROKER_NORMAL_POOL_WITNESS_UES:-5}
+  [[ $BROKER_NORMAL_POOL_WITNESS_UES =~ ^[1-9][0-9]*$ ]] \
+    || { echo "BROKER_NORMAL_POOL_WITNESS_UES must be a positive integer" >&2; exit 1; }
+  # 프로세스당 단말은 2대 이상이면 된다. 끝점 수는 프로세스 수가 정하므로 단말을 늘려도
+  #	ZMQ 구성이 바뀌지 않고, 실제 대수는 자격 기록의 roles.attacker.ues_per_process 에 남는다
+  [[ $BROKER_ATTACK_PROCESSES == 6 && $BROKER_ATTACK_UES_PER_PROCESS -ge 2
+     && $BROKER_WITNESS_MULTI_RU == 1
+     && $BROKER_WITNESS_UES == "$BROKER_NORMAL_POOL_WITNESS_UES"
      && $BROKER_WITNESS_RSS == 1 ]] \
-    || { echo "normal-pool qualification requires 6x2 load UEs and one 5-UE independent-RU witness" >&2; exit 1; }
+    || { echo "normal-pool qualification requires 6 load processes with 2 or more UEs each and one ${BROKER_NORMAL_POOL_WITNESS_UES}-UE independent-RU witness" >&2; exit 1; }
   [[ $BROKER_NORMAL_HEALTH_TIMEOUT_S =~ ^[1-9][0-9]*$ ]] \
     || { echo "BROKER_NORMAL_HEALTH_TIMEOUT_S must be a positive integer" >&2; exit 1; }
   [[ $BROKER_NORMAL_ATTACK_DURATION_S =~ ^[1-9][0-9]*$ ]] && (( BROKER_NORMAL_ATTACK_DURATION_S <= 300 )) \
@@ -372,7 +387,7 @@ MULTI_RU_TOPOLOGY_JSON=""
 (( BROKER_WITNESS_MULTI_RU == 0 )) || MULTI_RU_TOPOLOGY_JSON=",\"zmq_endpoints\":$BROKER_ENDPOINTS"
 NORMAL_POOL_ROLE_JSON=""
 if (( BROKER_NORMAL_POOL_QUALIFICATION )); then
-  NORMAL_POOL_ROLE_JSON=",\"normal_pool\":{\"enabled\":true,\"ues\":5,\"same_du_cell\":true,\"pdu_session_id\":$BROKER_NORMAL_PDU_SESSION_ID,\"health_timeout_s\":$BROKER_NORMAL_HEALTH_TIMEOUT_S,\"pre_hold_s\":$BROKER_NORMAL_PRE_HOLD_S,\"attack_duration_s\":$BROKER_NORMAL_ATTACK_DURATION_S,\"recovery_deadline_s\":$NORMAL_RECOVERY_DEADLINE_S,\"post_hold_s\":$BROKER_NORMAL_POST_HOLD_S,\"required_duration_ms\":$NORMAL_REQUIRED_DURATION_MS,\"clocked_attack_slots\":true,\"uplink_gate\":\"broker\",\"direct_detector_input\":false,\"ue_to_ran_path_required\":true}"
+  NORMAL_POOL_ROLE_JSON=",\"normal_pool\":{\"enabled\":true,\"ues\":$BROKER_WITNESS_UES,\"same_du_cell\":true,\"pdu_session_id\":$BROKER_NORMAL_PDU_SESSION_ID,\"health_timeout_s\":$BROKER_NORMAL_HEALTH_TIMEOUT_S,\"pre_hold_s\":$BROKER_NORMAL_PRE_HOLD_S,\"attack_duration_s\":$BROKER_NORMAL_ATTACK_DURATION_S,\"recovery_deadline_s\":$NORMAL_RECOVERY_DEADLINE_S,\"post_hold_s\":$BROKER_NORMAL_POST_HOLD_S,\"required_duration_ms\":$NORMAL_REQUIRED_DURATION_MS,\"clocked_attack_slots\":true,\"uplink_gate\":\"broker\",\"direct_detector_input\":false,\"ue_to_ran_path_required\":true}"
 fi
 
 PIDS=()
@@ -830,7 +845,10 @@ for ((i=1; i<=TOTAL_UE_PROCESSES; i++)); do
     ROLE_ENV+=(RSS_BROKER_CONTROL_FILE="$ATTACK_UE_GATE_FILE")
   fi
   if (( BROKER_NORMAL_POOL_QUALIFICATION && i == WITNESS_INDEX )); then
-    ROLE_ENV+=(OAI_NORMAL_TUN_SUFFIX=1)
+    # 정상 풀만 최초 RA 를 벌린다. 벌리지 않으면 같은 순간에 RA 를 한 단말 일부가 Msg4 만 받고
+    # 해제돼 컨텍스트가 두 번 열리고, 연결 수 지표가 정상 대수보다 높게 튄다.
+    # 공격 단말에는 주지 않는다 - 한꺼번에 쏘는 것이 그 공격의 정의임
+    ROLE_ENV+=(OAI_NORMAL_TUN_SUFFIX=1 OAI_NORMAL_RA_STAGGER_MS="$BROKER_NORMAL_RA_STAGGER_MS")
   fi
   start_child "$OUT/ue${i}.log" "${ROLE_ENV[@]}" "$ROLE_BIN" -O "$ROLE_CFG" "${COMMON[@]}" \
     --uecap_file "$ROLE_UECAP" \

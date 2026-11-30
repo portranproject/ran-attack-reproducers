@@ -176,6 +176,16 @@ class BlindRunnerTests(unittest.TestCase):
                 "du.log": "du fixture\n", "ngap.pcap": "ngap fixture\n",
                 "f1ap.pcap": "f1ap fixture\n", "ground_truth.jsonl": jsonl(network),
             }
+            if os.environ.get("CU_EVIDENCE") == "external":
+                # 실제 단계와 같은 모양으로 둔다. NGAP 은 CU 와 AMF 사이의 와이어라
+                # 이 호스트에서 뜰 수 없으므로 0바이트이고, CU 로그와 AMF 로그는
+                # 원본이 비었다는 사실을 적은 요약 한 줄이다
+                files["ngap.pcap"] = ""
+                digest = ('{"source":"%s","bytes":0,"sha256":"'
+                          + "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                          + '"}\n')
+                files["amf.log"] = digest % "amf"
+                files["cu.log"] = digest % "cu"
             skip = os.environ.get("FAKE_SKIP_EVIDENCE")
             for name, value in files.items():
                 if name != skip:
@@ -253,6 +263,25 @@ class BlindRunnerTests(unittest.TestCase):
         self.assertEqual(attack.returncode, 2)
         self.assertIn("explicit -e 1", attack.stderr)
         self.assertFalse((self.runs / "single-attack").exists())
+
+    def test_external_mode_keeps_the_network_side_keys_as_null(self):
+        """external 모드의 내장 판정이 망 쪽 두 칸을 null 로 들고 가는지 본다.
+
+        왜: 그 칸을 빼고 run_stop.json 에 넣으면 봉인 단계가 판정을 다시 읽을 때
+        KeyError 로 끝난다(실측 2026-11-29: 판정은 passed 인데 runner 가 20 을 돌려줌).
+        값을 버리면서 칸까지 버리면 "측정하지 않음" 과 "칸이 없음" 이 같은 모양이 된다.
+        """
+        result = self.execute(RUN, "-n", "ext-null", CU_EVIDENCE="external")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        stopped = self.load("ext-null", "run_stop.json")
+        self.assertEqual(stopped["cu_evidence"], "external")
+        self.assertEqual(stopped["detection_view"], "external-detector")
+        verdict = stopped["verdict"]
+        for field in ("exact_join", "target_owner_state_effect"):
+            self.assertIn(field, verdict)
+            self.assertIsNone(verdict[field])
+        # 나머지 칸은 그대로 bool 이어야 한다
+        self.assertIs(verdict["infrastructure_valid"], True)
 
     def test_run_id_may_contain_uppercase_o_as_the_second_character(self):
         result = self.execute(RUN, "-n", "aO-valid")

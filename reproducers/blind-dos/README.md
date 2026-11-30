@@ -41,7 +41,7 @@
 ./tools/ctl.sh run blind-dos attack blind-atk-01 --profile p5 --enable
 ./tools/ctl.sh campaign blind-dos blind-camp-01 --profile p5 --enable
 
-# 정상 UE 5대 same-cell E2E 실행 (p1/p5)
+# 정상 UE 풀과 같은 셀에서 same-cell E2E 실행 (p1/p5)
 ./tools/ctl.sh same-cell run blind-dos --profile p1 --mode control --run-id sc-blind-ctrl-1
 ./tools/ctl.sh same-cell run blind-dos --profile p1 --mode attack --run-id sc-blind-atk-1 --enable
 ```
@@ -65,6 +65,36 @@ BLIND_CONF=conf/blind.conf bin/blind-campaign -e 1 -n blind-g5-camp -R 3
 - **p5 direct 2-cell G5 (`attack`)**: terminal chain(`target_gate_opened → target_msg3_committed → nas_guti_selected → rrc_setup_complete_submitted → authentication_request_withheld`) 1회, `exact_join=true`, `target_owner_state_effect=true`, `victim_service_loss=true`(5회 연속 ping 손실), `same_victim_recovery=true`(동일 PID 재등록/PDU `1→2`, 회복 ping 20/20), crash/forced kill 0건.
 - **same-cell E2E**: TeleRAN 100 ms / gap 0 / KPM 존재, production `L3-20` RAISE 1건, dashboard 수락 ≥ 1건·거절 0건, 정상 UE 5대 전후 ping 5/5 성공.
 - **campaign**: 고정 순서 `control → attack` 3세트 모두 통과.
+
+## 등급은 코어 판이 정함
+
+경보 등급은 피해 단말의 NG 컨텍스트가 탐지 룰의 대기 창(3,000 ms) 안에 해제되는지로 갈림.
+그 해제를 하는 것은 AMF 이므로 등급이 코어 판에 달림.
+
+| 코어 판 | `victim_released` | `severity` | 실제 해제 시점 |
+|---|---|---|---|
+| `v2.7.0` | 1 | high | 창 안 |
+| `v2.7.6` | 0 | medium | 약 +10,061 ms |
+
+`--severity` 손잡이는 공격 쪽 단말 수만 바꿈. 경보 등급은 그 손잡이와 무관하게 코어의
+해제 시점이 정함 - 실측 2026-11-30 의 다섯 사건이 그것을 보임.
+
+| 코어 판 | 손잡이 | `victim_released` | `severity` |
+|---|---|---|---|
+| `v2.7.6` | medium | 0 | medium |
+| `v2.7.6` | high | 0 | medium |
+| `v2.7.0` | medium | 1 | high |
+| `v2.7.0` | high (2판) | 1 | high |
+
+`v2.7.1` 부터 그 자리에 `HOLDING_NG_CONTEXT` 가 들어가 즉시 해제를 하지 않음. 위조된 5G-GUTI
+로는 그 뒤 판에서 즉시 해제 경로를 열 수 없음 - `v2.7.6` 의 즉시 해제는 SUCI 로 찾은 단말에만
+돌기 때문임. 공격 효과 자체(피해 단말의 서비스 손실)는 두 판 모두에서 재현됨.
+판을 바꾸는 절차는 [테스트베드 설정 파일](../../docs/TESTBED-CONFIG-FILES.md) 6절에 있음.
+
+high 가 서는 판에서는 러너 판정과 경보가 갈릴 수 있음. 해제된 피해 단말이 종료 중에 죽으면
+(실측 `status=139`) 러너가 완료 표지를 못 보고 `infrastructure-invalid` 로 끝내지만, 경보는 CU 의
+탐지 엔진이 따로 내므로 그대로 올라감(실측 2026-11-30: 러너 `rc=2`, 같은 시각 `L3-20`
+`victim_released=1 severity=high`). 러너 판정이 필요하면 다시 돌릴 것.
 
 ## 한계 및 금지 주장
 

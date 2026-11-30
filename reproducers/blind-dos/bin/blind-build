@@ -9,7 +9,7 @@ if [[ -f $CONF ]]; then
   . "$CONF" || { echo "cannot load $CONF" >&2; exit 1; }
 fi
 
-OAI=${OAI:-/root/OAI-blind-dos-w38}
+OAI=${OAI:-${TESTBED_LOCAL:-$(cd "$ROOT/../.." && pwd)/.local}/oai/blind-dos}
 EXPECT_COMMIT=${EXPECT_COMMIT:-6d6782b48484efd935c14e834832032743f9b138}
 PATCH=${PATCH:-$ROOT/patch/blind-ue-w38.patch}
 SAME_CELL_GATE_PATCH=${SAME_CELL_GATE_PATCH:-$ROOT/../../workloads/normal-ue/patch/same-cell-ra-gate-w38.patch}

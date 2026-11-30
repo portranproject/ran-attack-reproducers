@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OAI=${OAI:-/root/OAI-auth-timeout-w38}
+OAI=${OAI:-${TESTBED_LOCAL:-$(cd "$ROOT/../.." && pwd)/.local}/oai/auth-timeout}
 EXPECT_COMMIT=${EXPECT_COMMIT:-6d6782b48484efd935c14e834832032743f9b138}
 PATCH=${PATCH:-$ROOT/patch/auth-timeout-ue-w38.patch}
 RU_SHARE_PATCH=${RU_SHARE_PATCH:-$ROOT/patch/ru-sharing-w38.patch}

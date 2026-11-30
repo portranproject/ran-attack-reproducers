@@ -24,9 +24,9 @@
    │<─────────────────────────│───────────────────────────────>│ L3-21 branch 1 RAISE
 ```
 
-- **`L3-21` 실패 플러드형 (`uplink-credential-flood`)**: control(`-e 0`)은 실패 연결 1건만 만들고, attack(`-e 1`)은 10초 창 내 10건의 `RegistrationReject`를 생성해 production 기준 `max(5, ceil(96×0.1))=10`을 만족한다.
+- **`L3-21` 실패 플러드형 (`uplink-credential-flood`)**: 등록된 IMSI 에 틀린 키를 쓰는 단말 2대가 각각 5회씩 등록을 반복한다. 망이 인증을 걸고 `AuthenticationReject` 로 끝내므로 control(`-e 0`)은 단말마다 실패 연결 1건, attack(`-e 1`)은 10초 창 안에 10건을 만들어 production 기준 `max(5, ceil(96×0.1))=10` 을 만족한다. 각 연결은 Msg5 직후 같은 SRB1 으로 등록 요청을 4건 더 실어 한 연결 3건 이상이라는 둘째 갈래도 만족한다. 단말 2대인 까닭: 1대로는 한 시도가 1,124 ms 라 실패 10건의 폭이 10,119 ms 로 10초 창을 넘어 창 안에 늘 9건만 있었고 심각도가 medium 에서 멈췄다(실측). 2대로 나누자 폭이 4,902 ms 가 되어 `branch=1 severity=high` 가 섰다.
 - **레거시 단발 MAC 변조형 (`uplink-dos`)**: 등록 후 idle 상태의 첫 `Service Request` 계산 완료 MAC 1비트를 1회 변조해 Open5GS `NAS MAC verification failed`와 피해 ping 손실·회복을 관측한다(AMF가 조용히 폐기하므로 Reject 0건, L3-21 미탐은 변형 불일치).
-- **OAI UE-only 패치**: 기준 커밋 `6d6782b48484efd935c14e834832032743f9b138`에 `bin/uplink-build`가 3개 패치(`patch/uplink-dos-emulator-w38.patch`, `patch/uplink-credential-flood-w38.patch`, `../../workloads/normal-ue/patch/same-cell-ra-gate-w38.patch`)를 적용한다. OCUDU·Open5GS 소스와 timer/capacity는 수정하지 않는다.
+- **OAI UE-only 패치**: 기준 커밋 `6d6782b48484efd935c14e834832032743f9b138`에 `bin/uplink-build`가 4개 패치(`patch/uplink-dos-emulator-w38.patch`, `patch/uplink-credential-flood-w38.patch`, `patch/uplink-credential-flood-reg-repeat-w38.patch`, `../../workloads/normal-ue/patch/same-cell-ra-gate-w38.patch`)를 적용한다. OCUDU·Open5GS 소스와 timer/capacity는 수정하지 않는다.
 
 ## 실행 방법
 
@@ -41,7 +41,7 @@
 ./tools/ctl.sh run uplink-credential-flood attack l321-atk-01 --profile p5 --enable
 ./tools/ctl.sh campaign uplink-credential-flood l321-camp-01 --profile p5 --enable
 
-# 정상 UE 5대 same-cell E2E 실행 (p1/p5)
+# 정상 UE 풀과 같은 셀에서 same-cell E2E 실행 (p1/p5)
 ./tools/ctl.sh same-cell run uplink-credential-flood --profile p1 --mode control --run-id sc-l321-ctrl-1
 ./tools/ctl.sh same-cell run uplink-credential-flood --profile p1 --mode attack --run-id sc-l321-atk-1 --enable
 
@@ -79,6 +79,21 @@ UPLINK_CONF=conf/uplink.conf bin/uplink-run emulation -n ul-emu -e 1
 - **`L3-21` attack**: 10초 미만 간격의 서로 다른 실패 연결 10개(`RegistrationRequest`/`RegistrationReject` 각 10건), 수락 0, TeleRAN 100 ms / gap 0 / KPM 존재, production `L3-21` `branch=1` RAISE 1건, dashboard 수락 ≥ 1건·거절 0건, same-cell 정상 UE 5대 전후 ping 5/5.
 - **`L3-21` `verdict.json` 필드**: `passed=true`, `live_protocol_path_observed=true`, `rf_cause_observed=false`, `service_denial_observed=false`.
 - **레거시 `uplink-dos` (`emulation`)**: baseline ping 5/5, MAC 변조 정확히 1회, AMF `NAS MAC verification failed`, impact ping 5회 연속 손실, 동일 PID 회복 5/5, `rf_overshadowing_observed=false`, crash/forced kill 0건.
+
+## 경보 등급
+
+이 모듈에는 `--severity` 손잡이가 없음. `L3-21` 의 등급은 탐지 룰의 두 갈래 중 어디까지
+서는지로 정해짐.
+
+| 갈래 | 서는 조건 | 등급 |
+|---|---|---|
+| ② `reg_repeat` | 한 연결 안에서 `RegistrationRequest` 가 3회 이상이고 그 연결에 실패가 있음 | medium |
+| ① `fail_accept` | 창 10초 안에 수락되지 않은 실패 단말이 5대 모임 | ②도 서 있으면 high |
+
+실측 2026-11-30 p1: 2판 모두 갈래 ②만 섰고 등급은 medium, 최고 `ues_total=14` 였음.
+갈래 ① 사건은 코어 `v2.7.6` 구간과 `v2.7.0` 구간 둘 다 0건이라 코어 판과는 무관함.
+2026-11-29 에는 같은 스택에서 `branch=1 severity=high` 가 섰으므로, 남은 차이는 실패
+확정의 밀도임 - 10초 창에 다섯 대를 모으려면 실패 간격이 2초 아래여야 함.
 
 ## 한계 및 금지 주장
 

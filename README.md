@@ -73,19 +73,25 @@
 
 ### 설치
 
+DU 에서 네 걸음임. 사람이 고치는 파일은 `conf/testbed.conf` 하나이고, 단말 설정과 기지국 설정,
+컨트롤러 프로필, 코어 가입자 묶음은 `tools/testbed-render` 가 만듦.
+
 ```bash
 git clone https://github.com/portranproject/ran-attack-reproducers.git
 cd ran-attack-reproducers
-cp profiles/p1.example.json profiles/<env>.json   # 또는 profiles/p5.example.json
-chmod 600 profiles/<env>.json
-install -m 600 profiles/live-e2e.example.conf /root/.config/ran-reproducer/<env>-live-e2e.env
-# <env>.json, credentials_file(0600 이하), <env>-live-e2e.env에 호스트·키·대상 정보를 입력한다.
-./tools/ctl.sh normal-ue setup --profile <env>
-./tools/ctl.sh normal-ue build --profile <env>
-./tools/ctl.sh setup <attack> --profile <env>          # 전체 준비 시 <attack> 대신 all
-./tools/ctl.sh doctor --profile <env>
-./tools/ctl.sh same-cell doctor --profile <env>
+
+cp conf/testbed.conf.example conf/testbed.conf   # 반드시 채우는 칸 여섯 개는 아래 "반드시 채워야 하는 값"
+chmod 600 conf/testbed.conf
+
+sudo tools/testbed-render          # .local/ue, .local/gnb, profiles/<PROFILE_ID>.json, 가입자 묶음을 만듦
+sudo tools/ctl.sh setup all        # 모듈별 OAI 작업 트리를 뽑아 빌드. 렌더보다 먼저 돌리면 프로필이 없어 멈춤
+sudo tools/ctl.sh same-cell doctor # 준비 상태 점검
+sudo ./run.sh                      # 공격과 등급을 고름
 ```
+
+CU 에서는 단말 설정도 기지국 설정도 필요 없고 가입자 등록만 하므로 `tools/testbed-render --csv-only <폴더>`
+와 `tools/testbed-core-apply` 를 돌림. 두 호스트를 어느 순서로 올리는지는 아래 "ZMQ 가상환경 설정 순서" 가
+전부임. CU 연동으로 종단 검증까지 돌릴 때만 위 "사전 준비" 의 `credentials_file` 과 `LIVE_E2E_CONF` 가 더 필요함.
 
 ### ZMQ 가상환경 설정 순서
 

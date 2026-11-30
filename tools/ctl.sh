@@ -1029,9 +1029,12 @@ menu() {
 #	설정이 없거나 그 칸이 비어 있을 때만 종전 기본값 p5 를 쓴다
 # setup all 이 긴 빌드에 들어가기 전에 저장소 밖 준비물을 먼저 본다. 빌드 중간에 멈추면
 #	어느 준비물이 없어서인지 로그를 거슬러 찾아야 하므로, 여기서 이름을 들어 멈춤.
-#	검사 항목은 conf/testbed.conf.example 머리의 [A]~[D] 와 같음
+#	검사 항목은 conf/testbed.conf.example 머리의 [A], [B], [D] 임. 코어 컨테이너는 보지 않음
+#	- setup 은 코어와 말하지 않음. 가입자 등록은 CU 에서 testbed-core-apply 가 하고
+#	  그 도구가 같은 검사를 자기 안에 가지고 있음. 여기서 또 보면 코어가 없는
+#	  DU 호스트에서 멀쩡한 준비물에도 setup 이 멈춤
 preflight_setup() {
-	local conf=${TESTBED_CONF:-$ROOT/conf/testbed.conf} base build_dir container missing=0
+	local conf=${TESTBED_CONF:-$ROOT/conf/testbed.conf} base build_dir missing=0
 	[[ -f $conf && ! -L $conf ]] \
 		|| fail "단일 설정이 없습니다: $conf (conf/testbed.conf.example 을 복사해 채울 것)"
 	base=${OAI_BASE:-$(sed -n 's/^OAI_BASE=\(.*\)$/\1/p' "$conf" | tail -1)}
@@ -1045,13 +1048,6 @@ preflight_setup() {
 	if [[ -n $build_dir && ! -x $build_dir/apps/du/odu ]]; then
 		echo "[B] 기지국 바이너리가 없습니다: $build_dir/apps/du/odu" >&2
 		missing=1
-	fi
-	container=$(sed -n 's/^CORE_CONTAINER=\(.*\)$/\1/p' "$conf" | tail -1)
-	if [[ -n $container ]] && command -v docker >/dev/null 2>&1; then
-		if ! docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$container"; then
-			echo "[C] 코어 컨테이너가 떠 있지 않습니다: $container (단말 등록이 모두 실패함)" >&2
-			missing=1
-		fi
 	fi
 	[[ $(id -u) -eq 0 ]] || { echo "[D] root 권한이 필요합니다. sudo 로 실행할 것" >&2; missing=1; }
 	[[ $missing -eq 0 ]] || fail "준비물이 모자랍니다. conf/testbed.conf.example 머리의 [A]~[D] 를 볼 것"

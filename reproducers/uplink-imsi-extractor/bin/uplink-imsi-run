@@ -1,0 +1,344 @@
+#!/usr/bin/env bash
+# 상향 식별자 노출: 단말 5대가 망이 준 5G-GUTI 로 재등록하는데 등록 요청의 5G-TMSI 만 바꿔 보냄.
+# AMF 가 그 식별자로 단말을 찾지 못하면 SUCI 를 요구하고(TS 24.501 §5.4.3.2) 단말은 표준대로
+# IDENTITY RESPONSE 에 SUCI 를 평문으로 올림. 그 식별 요청이 창 안에 5건 모이면 탐지 룰이 섬.
+#
+#   [1] 한 회차의 흐름
+#       기동 --5대 정상 등록(SUCI)--> GUTI 받음 --SIGUSR1--> 재등록(바꾼 5G-TMSI)
+#            --> AMF 조회 실패 --> IDENTITY REQUEST 5건 --> IDENTITY RESPONSE 5건
+#
+#   [2] control 과 emulation 의 차이는 환경 변수 하나임. 같은 바이너리로 같은 절차를 돌림
+#       control   OAI_UPLINK_ID_EXPOSURE=0  재등록이 제 GUTI 로 가므로 식별 요청 0건
+#       emulation OAI_UPLINK_ID_EXPOSURE=1  등록 요청의 5G-TMSI 만 바뀌어 식별 요청 5건
+set -euo pipefail
+umask 077
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="$(cd "$ROOT/../.." && pwd)"
+CONF=${UPLINK_IMSI_CONF:-$ROOT/conf/uplink-imsi.conf}
+[[ -f $CONF && ! -L $CONF ]] || { echo "안전한 UPLINK_IMSI_CONF가 필요합니다: $CONF" >&2; exit 2; }
+. "$CONF"
+
+MODE=${1:-}
+[[ $MODE != control && $MODE != emulation ]] || shift
+ENABLE=0
+RUN_ID=
+while getopts "e:n:h" option; do
+  case $option in
+    e) ENABLE=$OPTARG ;;
+    n) RUN_ID=$OPTARG ;;
+    h) echo "사용법: $0 control|emulation -n RUN_ID [-e 0|1]"; exit 0 ;;
+    *) exit 2 ;;
+  esac
+done
+
+RUN_ROOT=${UPLINK_IMSI_RUN_ROOT:-$ROOT/runs}
+LOCK_FILE=${UPLINK_IMSI_LOCK_FILE:-/tmp/uplink-imsi.lock}
+UE_COUNT=${UPLINK_IMSI_UE_COUNT:-5}
+# 기억한 5G-GUTI 를 남기는 파일. 한 판의 첫 단말은 아직 받은 GUTI 가 없어 SUCI 로 가므로,
+#   앞 판이 남긴 값을 읽으면 모든 단말이 첫 등록부터 가짜를 싣는다
+GUTI_FILE=${UPLINK_IMSI_GUTI_FILE:-${TESTBED_LOCAL:-$(cd "$ROOT/../.." && pwd)/.local}/run/uplink-imsi/guti.bin}
+ATTACH_TIMEOUT_S=${ATTACH_TIMEOUT_S:-120}
+# 재등록 5대를 기다리는 창. 150초인 까닭: 신호 한 번에 5대가 동시에 재등록을 띄우고
+#	벌림이 단일 NAS 스레드를 재우므로(5 x 3,000 ms = 15초) 그 동안 식별 요청과 응답 처리도
+#	같이 멈춤. 창을 넘기면 세다 말고 그때까지의 수를 적음.
+#	150초로 늘려도 실패 판의 재등록은 0 이었음 - 늦게 끝나는 문제가 아니라 재등록 요청이
+#	망에 닿지 못하는 것임(실측 2026-11-30 01:19 과 01:43)
+REREGISTER_TIMEOUT_S=${REREGISTER_TIMEOUT_S:-15}
+OBSERVE_TIMEOUT_S=${OBSERVE_TIMEOUT_S:-12}
+# 재등록을 단말마다 벌리는 시간. 값이 아직 정해지지 않았음 - 정상 단말 6대가 같은 셀에 있는
+#	배치에서 다섯 판을 재었는데 어느 값도 되풀이되지 않았음(실측 2026-11-30, p1):
+#	  1,500 ms  재등록 4/5, 식별 요청 4건 (룰 문턱 5건에 한 건 모자람)
+#	  3,000 ms  네 판 중 한 판만 5/5. 나머지 세 판은 재등록 0 이고 식별 요청 0
+#	실패 판에서는 단말 다섯 대 전부 `no SRB established` 이고 식별 요청이 한 건도 오지 않음.
+#	즉 재등록 요청이 임의 접속 경합으로 망에 닿지 못함. 벌림은 단일 NAS 스레드를 재우는
+#	방식이라(5 x 3,000 ms = 15초) 그 동안 식별 요청과 응답 처리도 같이 멈추므로 값을 키우는 것이
+#	단조롭게 좋아지지 않음. DU 를 새로 띄운 판에서도 0 이었으므로 상태 누적도 원인이 아님
+STAGGER_MS=${UPLINK_IMSI_STAGGER_MS:-3000}
+CU_LOG=${CU_LOG:-/tmp/ocu.log}
+CORE_CONTAINER=${CORE_CONTAINER:-open5gs_5gc}
+CORE_CONFIG_REMOTE=${CORE_CONFIG_REMOTE:-/root/OCUDU/docker/open5gs/open5gs-5gc.yml}
+TUN=${TUN:-oaitun_ue1}
+PING_TARGET=${PING_TARGET:-10.45.1.1}
+REMOTE_PREFIX=/tmp/uplink-imsi-$RUN_ID
+UPLINK_IMSI_MANAGE_RAN=${SAME_CELL_UPLINK_IMSI_MANAGE_RAN:-${UPLINK_IMSI_MANAGE_RAN:-1}}
+DU_CFG=${SAME_CELL_GNB_CONFIG:-$DU_CFG}
+SAME_CELL_READY_FILE=${SAME_CELL_READY_FILE:-}
+SAME_CELL_RAN_READY_FILE=${SAME_CELL_RAN_READY_FILE:-}
+SAME_CELL_READY_TIMEOUT_S=${SAME_CELL_READY_TIMEOUT_S:-180}
+SAME_CELL_PRESTART=${SAME_CELL_PRESTART:-0}
+SAME_CELL_ATTACK_READY_FILE=${SAME_CELL_ATTACK_READY_FILE:-}
+SAME_CELL_ATTACK_DONE_FILE=${SAME_CELL_ATTACK_DONE_FILE:-}
+SAME_CELL_RELEASE_FILE=${SAME_CELL_RELEASE_FILE:-}
+SAME_CELL_UE_GATE_FILE=${SAME_CELL_UE_GATE_FILE:-}
+# 재등록은 단말 하나당 RU 하나를 쓰므로 공격 슬롯 다음 칸부터 끝점을 받음
+ENDPOINT_OFFSET=${SAME_CELL_ENDPOINT_OFFSET:-0}
+MULTI_RU=$REPO/reproducers/authentication-timeout-exhaustion/analysis/multi_ru_config.py
+
+fail() { echo "uplink-imsi-run: $*" >&2; exit 2; }
+[[ $MODE == control || $MODE == emulation ]] || fail "mode는 control 또는 emulation이어야 합니다"
+[[ $ENABLE == 0 || $ENABLE == 1 ]] || fail "-e는 0 또는 1이어야 합니다"
+[[ $MODE == control && $ENABLE == 0 || $MODE == emulation && $ENABLE == 1 ]] || fail "control은 -e 0, emulation은 명시적 -e 1이 필요합니다"
+[[ $RUN_ID =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$ ]] || fail "안전한 RUN_ID가 필요합니다"
+for value in "$ATTACH_TIMEOUT_S" "$REREGISTER_TIMEOUT_S" "$OBSERVE_TIMEOUT_S" "$UE_COUNT"; do
+  [[ $value =~ ^[1-9][0-9]*$ ]] || fail "시간과 개수는 양의 정수여야 합니다: $value"
+done
+# 상한 6대인 까닭: 탐지 룰이 창 안에 식별 요청 5건을 요구하는데 한 대는 재전송으로 같은
+#   연결을 두 번 세는 일이 있어 다섯 대로는 모자람. 공격 가입자 묶음은 10명임
+[[ $UE_COUNT -le 6 ]] || fail "단말 상한은 6대입니다"
+[[ $STAGGER_MS =~ ^[0-9]+$ && $STAGGER_MS -le 5000 ]] || fail "분산 시간은 0..5000 ms여야 합니다"
+[[ $UPLINK_IMSI_MANAGE_RAN == 0 || $UPLINK_IMSI_MANAGE_RAN == 1 ]] || fail "UPLINK_IMSI_MANAGE_RAN은 0 또는 1이어야 합니다"
+[[ $SAME_CELL_PRESTART == 0 || $SAME_CELL_PRESTART == 1 ]] || fail "SAME_CELL_PRESTART는 0 또는 1이어야 합니다"
+(( SAME_CELL_PRESTART == 0 || UPLINK_IMSI_MANAGE_RAN == 0 )) || fail "prestart는 외부 RAN lifecycle이 필요합니다"
+[[ $SAME_CELL_READY_TIMEOUT_S =~ ^[1-9][0-9]*$ ]] || fail "same-cell timeout은 양의 정수여야 합니다"
+for name in SAME_CELL_READY_FILE SAME_CELL_RAN_READY_FILE SAME_CELL_ATTACK_READY_FILE SAME_CELL_ATTACK_DONE_FILE SAME_CELL_RELEASE_FILE; do
+  value=${!name}
+  [[ -z $value || $value == /* ]] || fail "$name은 절대 경로여야 합니다"
+  (( SAME_CELL_PRESTART == 0 )) || [[ $value == /* ]] || fail "prestart에는 절대 $name 경로가 필요합니다"
+done
+# CU 접속용 키는 cu-remote 에서만 필요함
+CU_EVIDENCE_FILES=()
+[[ ${CU_EVIDENCE:-cu-remote} != cu-remote ]] || CU_EVIDENCE_FILES=("$SSH_KEY")
+for file in "$OAI_BIN" "$UE_CFG" "$UECAP" "$DU_CFG" "$ROOT/patch/uplink-imsi-ue-w38.patch" "$MULTI_RU" "${CU_EVIDENCE_FILES[@]}"; do
+  [[ -f $file && ! -L $file ]] || fail "필수 일반 파일이 없습니다: $file"
+done
+[[ -x $OAI_BIN ]] || fail "OAI_BIN은 실행 가능해야 합니다"
+grep -Faq 'OAI_UPLINK_ID_EXPOSURE' "$OAI_BIN" || fail "OAI binary에 식별자 노출 패치가 없습니다"
+grep -Faq 'NORMAL_UE_RECOVERY' "$OAI_BIN" || fail "OAI binary에 재등록 패치가 없습니다"
+if (( SAME_CELL_PRESTART )); then
+  [[ $SAME_CELL_UE_GATE_FILE == /* && -f $SAME_CELL_UE_GATE_FILE && ! -L $SAME_CELL_UE_GATE_FILE ]] \
+    || fail "prestart에는 절대 일반 비심볼릭 링크 UE gate 파일이 필요합니다"
+  grep -Faq 'OAI_AUTH_TIMEOUT_GATE_FILE' "$OAI_BIN" || fail "OAI binary에 same-cell RA gate 패치가 없습니다"
+fi
+if (( UPLINK_IMSI_MANAGE_RAN )); then
+  [[ -f $DU_CTL && ! -L $DU_CTL && -x $DU_CTL ]] || fail "DU_CTL은 실행 가능한 일반 파일이어야 합니다"
+fi
+# F1 증거를 어디서 뜨는가.
+#   cu-remote  CU 에 ssh 로 붙어 거기서 뜬다. 종전 동작임
+#   du-local   DU 에서 직접 뜬다. F1-C 는 DU 와 CU 사이의 와이어이고 DU 가 그 SCTP 연관을
+#              자기 주소에 바인딩하므로 같은 패킷이 DU 에서 보임. 그래서 CU 접속이 필요 없음
+# du-local 에서 싣지 못하는 것은 CU 로그와 코어 설정 해시임. 둘 다 출처 기록이고 판정에 쓰이지
+# 않으므로 빈 값으로 둔다. 판정에 쓰는 F1 흐름과 단말 마커는 그대로 측정함
+CU_EVIDENCE=${CU_EVIDENCE:-cu-remote}
+case $CU_EVIDENCE in
+  cu-remote)
+    [[ -n ${CU_HOST:-} && -n ${CU_IP:-} && -n ${DU_IP:-} ]] || fail "CU_HOST, CU_IP, DU_IP가 필요합니다"
+    for command in flock ssh scp python3 sha256sum setsid stdbuf; do command -v "$command" >/dev/null || fail "$command가 필요합니다"; done
+    ssh_args=(-o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new -i "$SSH_KEY")
+    [[ -z ${KNOWN_HOSTS:-} ]] || ssh_args+=(-o "UserKnownHostsFile=$KNOWN_HOSTS")
+    cu() { local quoted; printf -v quoted '%q' "$1"; ssh "${ssh_args[@]}" "$CU_HOST" "sudo bash -lc $quoted"; }
+    ;;
+  du-local)
+    [[ -n ${CU_IP:-} && -n ${DU_IP:-} ]] || fail "CU_IP, DU_IP가 필요합니다"
+    for command in flock python3 sha256sum setsid stdbuf tcpdump; do command -v "$command" >/dev/null || fail "$command가 필요합니다"; done
+    cu() { bash -lc "$1"; }
+    ;;
+  *)
+    fail "CU_EVIDENCE 는 cu-remote 또는 du-local 이어야 합니다: $CU_EVIDENCE"
+    ;;
+esac
+
+exec 9>"$LOCK_FILE"
+flock -n 9 || fail "다른 uplink-imsi 실행이 진행 중입니다"
+[[ ! -L $RUN_ROOT ]] || fail "run root는 심볼릭 링크일 수 없습니다"
+mkdir -p -m 700 "$RUN_ROOT"
+OUT=$RUN_ROOT/$RUN_ID
+mkdir -m 700 "$OUT" || fail "기존 실행 결과는 덮어쓰지 않습니다: $OUT"
+
+GNB_SHA=$(sha256sum "$DU_CFG" | awk '{print $1}')
+if [[ $CU_EVIDENCE == cu-remote ]]; then
+  CORE_SHA_LINE=$(cu "sha256sum '$CORE_CONFIG_REMOTE'") || fail "코어 설정 해시를 읽지 못했습니다"
+  CORE_SHA=${CORE_SHA_LINE%% *}
+  [[ $CORE_SHA =~ ^[0-9a-f]{64}$ ]] || fail "코어 설정 해시가 잘못됐습니다"
+else
+  CORE_SHA=
+fi
+[[ $GNB_SHA =~ ^[0-9a-f]{64}$ ]] || fail "기지국 설정 해시가 잘못됐습니다"
+
+UE_PID=
+DU_STARTED=0
+CAPTURE_STARTED=0
+FORCED_KILL=0
+UNEXPECTED_EXIT=0
+FINISHED=0
+guti_count() { grep -Fc '5G-GUTI: AMF pointer' "$OUT/ue.log" 2>/dev/null || true; }
+stop_ue() {
+  [[ -n $UE_PID ]] || return 0
+  if ! kill -0 "$UE_PID" 2>/dev/null; then UNEXPECTED_EXIT=1; wait "$UE_PID" 2>/dev/null || true; return 0; fi
+  kill -INT "$UE_PID" 2>/dev/null || true
+  for _ in $(seq 1 100); do kill -0 "$UE_PID" 2>/dev/null || break; sleep .1; done
+  if kill -0 "$UE_PID" 2>/dev/null; then FORCED_KILL=1; kill -KILL "$UE_PID" 2>/dev/null || true; fi
+  wait "$UE_PID" 2>/dev/null || true
+}
+stop_capture() {
+  (( CAPTURE_STARTED == 1 )) || return 0
+  cu "kill -INT \$(cat '$REMOTE_PREFIX.tcpdump.pid') 2>/dev/null || true; sleep 1" >/dev/null || true
+  CAPTURE_STARTED=0
+}
+start_capture() {
+  cu "rm -f '$REMOTE_PREFIX.f1.pcap' '$REMOTE_PREFIX.tcpdump.log' '$REMOTE_PREFIX.tcpdump.pid' '$REMOTE_PREFIX.cu.offset'; { stat -c %s '$CU_LOG' 2>/dev/null || echo 0; } >'$REMOTE_PREFIX.cu.offset'; nohup tcpdump -i any -U -s 0 -w '$REMOTE_PREFIX.f1.pcap' 'sctp port 38472 or sctp port 38412' >'$REMOTE_PREFIX.tcpdump.log' 2>&1 </dev/null & echo \$! >'$REMOTE_PREFIX.tcpdump.pid'; sleep 1; kill -0 \$(cat '$REMOTE_PREFIX.tcpdump.pid')" || fail "F1·N2 capture를 시작하지 못했습니다"
+  CAPTURE_STARTED=1
+}
+cleanup() {
+  local status=$?
+  set +e
+  (( FINISHED == 1 )) || stop_ue
+  (( DU_STARTED == 0 )) || "$DU_CTL" stop >/dev/null 2>&1
+  stop_capture
+  exit "$status"
+}
+trap cleanup EXIT INT TERM
+
+if [[ $CU_EVIDENCE == cu-remote ]]; then
+  cu "pgrep -x ocu >/dev/null && test \"\$(docker inspect -f '{{.State.Health.Status}}' '$CORE_CONTAINER')\" = healthy && command -v tshark >/dev/null" || fail "CU·코어·tshark가 준비되지 않았습니다"
+fi
+(( SAME_CELL_PRESTART )) || start_capture
+
+if (( UPLINK_IMSI_MANAGE_RAN )); then
+  pgrep -x nr-uesoftmodem >/dev/null && fail "기존 OAI UE가 실행 중입니다"
+  "$DU_CTL" stop >/dev/null 2>&1 || true
+  "$DU_CTL" start >"$OUT/du-start.log" 2>&1 || fail "DU 시작에 실패했습니다"
+  DU_STARTED=1
+elif (( SAME_CELL_PRESTART == 0 )); then
+  pgrep -x odu >/dev/null || fail "external DU가 실행 중이 아닙니다"
+fi
+
+python3 "$MULTI_RU" "$UE_CFG" "$OUT/ue-runtime.conf" "$UE_COUNT" "$ENDPOINT_OFFSET"
+mkdir -p "$(dirname "$GUTI_FILE")"
+gate_env=()
+(( SAME_CELL_PRESTART == 0 )) || gate_env=("OAI_AUTH_TIMEOUT_GATE_FILE=$SAME_CELL_UE_GATE_FILE"
+  OAI_AUTH_TIMEOUT_GATE_BASE_MS=0 OAI_AUTH_TIMEOUT_GATE_STEP_MS=500)
+(
+  cd "$(dirname "$OAI_BIN")"
+  exec setsid env "OAI_UPLINK_ID_EXPOSURE=$ENABLE" "OAI_UPLINK_ID_EXPOSURE_STAGGER_MS=$STAGGER_MS" \
+    "OAI_UPLINK_ID_EXPOSURE_GUTI_FILE=$GUTI_FILE" \
+    "RSS_SHARE_NUE=$UE_COUNT" "${gate_env[@]}" stdbuf -oL -eL "$OAI_BIN" \
+    -O "$OUT/ue-runtime.conf" --band 78 -C 3489420000 --numerology 1 -r 51 -E --ue-scan-carrier \
+    --uecap_file "$UECAP" --device.name oai_zmqdevif --num-ues "$UE_COUNT"
+) >"$OUT/ue.log" 2>&1 </dev/null &
+UE_PID=$!
+
+if (( SAME_CELL_PRESTART )); then
+  started=$SECONDS
+  until [[ -f $SAME_CELL_RAN_READY_FILE && ! -L $SAME_CELL_RAN_READY_FILE ]]; do
+    kill -0 "$UE_PID" 2>/dev/null || fail "UE가 RAN 준비 전에 종료됐습니다"
+    (( SECONDS - started < SAME_CELL_READY_TIMEOUT_S )) || fail "same-cell RAN readiness가 시간 초과했습니다"
+    sleep .2
+  done
+  pgrep -x odu >/dev/null || fail "external DU가 실행 중이 아닙니다"
+fi
+if [[ -n $SAME_CELL_READY_FILE ]]; then
+  started=$SECONDS
+  until [[ -f $SAME_CELL_READY_FILE && ! -L $SAME_CELL_READY_FILE ]]; do
+    kill -0 "$UE_PID" 2>/dev/null || fail "UE가 normal UE 준비 전에 종료됐습니다"
+    (( SECONDS - started < SAME_CELL_READY_TIMEOUT_S )) || fail "same-cell normal UE readiness가 시간 초과했습니다"
+    sleep .2
+  done
+fi
+if (( SAME_CELL_PRESTART )); then
+  start_capture
+  ( set -o noclobber; : >"$SAME_CELL_ATTACK_READY_FILE" ) || fail "same-cell attack readiness 게시 실패"
+fi
+
+# 첫 등록은 nas->guti 가 없어 SUCI 로 감. 망이 준 5G-GUTI 를 받은 뒤에야 패치가 걸림
+started=$SECONDS
+until [[ $(guti_count) -ge $UE_COUNT ]]; do
+  kill -0 "$UE_PID" 2>/dev/null || fail "UE가 첫 등록 전에 종료됐습니다"
+  (( SECONDS - started < ATTACH_TIMEOUT_S )) || fail "첫 등록 $UE_COUNT대를 기다리다 시간 초과했습니다"
+  sleep .2
+done
+FIRST_GUTI_COUNT=$(guti_count)
+
+# 사용자 평면 ping 은 단말이 붙어 있는 동안 재야 함. 아래 재등록 신호를 보내면 단말이
+#	세션을 내리고 TUN 주소만 남으므로, 그 뒤에 재면 평면이 멀쩡한 배치에서도 실패함
+#	(실측 2026-11-30: 같은 판에서 정상 단말 6대는 ping 성공, 이 단말들은 10.45.1.8~13 을
+#	받고도 실패했음)
+ATTACHED_PING_OK=false
+if ip -4 -o addr show "$TUN" >/dev/null 2>&1 \
+	&& ping -I "$TUN" -c 3 -W 1 "$PING_TARGET" >/dev/null 2>&1; then ATTACHED_PING_OK=true; fi
+
+# SIGUSR1 한 번이 단말마다 재등록을 띄움. control 에서도 같은 절차를 돌려 차이를 환경 변수 하나로 묶음
+kill -USR1 "$UE_PID" 2>/dev/null || fail "재등록 신호를 보내지 못했습니다"
+started=$SECONDS
+until [[ $(guti_count) -ge $((FIRST_GUTI_COUNT + UE_COUNT)) ]]; do
+  kill -0 "$UE_PID" 2>/dev/null || fail "UE가 재등록 중에 종료됐습니다"
+  (( SECONDS - started < REREGISTER_TIMEOUT_S )) || break
+  sleep .2
+done
+REREGISTER_COUNT=$(( $(guti_count) - FIRST_GUTI_COUNT ))
+sleep "$OBSERVE_TIMEOUT_S"
+
+IDENTITY_REQUEST_COUNT=$(grep -Fc 'Received IDENTITY REQUEST for identity type: FGS_MOBILE_IDENTITY_SUCI' "$OUT/ue.log" || true)
+# 노출 표시는 두 가지임 - 재등록 요청에 실은 것과 첫 등록에 실은 것. 검증기도 둘을 합쳐 세므로
+#   한쪽만 세면 오라클과 원문 로그가 어긋남
+EXPOSED_COUNT=$(( $(grep -Fc 'UPLINK_ID_EXPOSURE 등록 요청' "$OUT/ue.log" || true)
+                + $(grep -Fc 'UPLINK_ID_EXPOSURE 첫 등록에 가짜' "$OUT/ue.log" || true) ))
+REGISTRATION_OK=false; PDU_OK=false; PING_OK=false
+grep -Fq 'Received Registration Accept' "$OUT/ue.log" && REGISTRATION_OK=true || true
+ip -4 -o addr show "$TUN" >/dev/null 2>&1 && PDU_OK=true || true
+PING_OK=$ATTACHED_PING_OK
+
+kill -0 "$UE_PID" 2>/dev/null || UNEXPECTED_EXIT=1
+if (( SAME_CELL_PRESTART )); then
+  ( set -o noclobber; : >"$SAME_CELL_ATTACK_DONE_FILE" ) || fail "same-cell attack 완료 게시 실패"
+  started=$SECONDS
+  until [[ -f $SAME_CELL_RELEASE_FILE && ! -L $SAME_CELL_RELEASE_FILE ]]; do
+    kill -0 "$UE_PID" 2>/dev/null || fail "same-cell 종료 허가 전에 UE가 종료됐습니다"
+    (( SECONDS - started < SAME_CELL_READY_TIMEOUT_S )) || fail "same-cell 종료 허가가 시간 초과했습니다"
+    sleep .2
+  done
+fi
+stop_ue
+if (( UPLINK_IMSI_MANAGE_RAN )); then
+  "$DU_CTL" stop >/dev/null 2>&1
+  DU_STARTED=0
+fi
+stop_capture
+
+if [[ $CU_EVIDENCE == cu-remote ]]; then
+  cu "O=\$(cat '$REMOTE_PREFIX.cu.offset'); tail -c +\$((O+1)) '$CU_LOG'" >"$OUT/cu.log"
+  scp "${ssh_args[@]}" "$CU_HOST:$REMOTE_PREFIX.f1.pcap" "$OUT/f1.pcap" >/dev/null
+else
+  : >"$OUT/cu.log"
+  cp "$REMOTE_PREFIX.f1.pcap" "$OUT/f1.pcap"
+fi
+# 와이어 쪽 독립 대조. 단말 로그와 따로 센다 - 단말이 만든 NAS 를 망이 실제로 받았는지는 여기서만 보임
+# 와이어 쪽 독립 대조는 tshark 가 있을 때만 한다. 쏘는 데는 쓰이지 않으므로 없어도 실행은 끝낸다.
+#	캡처(f1.pcap)는 그대로 봉인되므로 대조는 뒤에 어느 호스트에서든 다시 할 수 있다
+WIRE_EVIDENCE=measured
+printf 'frame\ttime_epoch\tsrc\tdst\tmessage_type\tsecurity_header\n' >"$OUT/nas.tsv"
+if command -v tshark >/dev/null; then
+	cu "tshark -r '$REMOTE_PREFIX.f1.pcap' -Y 'nas-5gs.mm.message_type == 0x41 || nas-5gs.mm.message_type == 0x5b || nas-5gs.mm.message_type == 0x5c' -T fields -E separator=/t -e frame.number -e frame.time_epoch -e ip.src -e ip.dst -e nas-5gs.mm.message_type -e nas-5gs.security_header_type 2>/dev/null" >>"$OUT/nas.tsv"
+else
+	WIRE_EVIDENCE=unmeasured
+	echo "tshark 가 없어 와이어 대조를 하지 않음(미측정). 캡처는 $OUT/f1.pcap 에 봉인됨" >&2
+fi
+
+printf '{"schema":"uplink-imsi.oracle.v1","first_registration_count":%s,"reregistration_count":%s,"identity_request_count":%s,"exposed_marker_count":%s}\n' \
+  "$FIRST_GUTI_COUNT" "$REREGISTER_COUNT" "$IDENTITY_REQUEST_COUNT" "$EXPOSED_COUNT" >"$OUT/oracle.json"
+printf '{"schema":"uplink-imsi.service.v1","registration_ok":%s,"pdu_session_ok":%s,"ping_ok":%s}\n' "$REGISTRATION_OK" "$PDU_OK" "$PING_OK" >"$OUT/service.json"
+printf '{"schema":"uplink-imsi.process.v1","crash_count":%s,"forced_kill_count":%s}\n' "$UNEXPECTED_EXIT" "$FORCED_KILL" >"$OUT/process.json"
+
+export RUN_ID MODE ENABLE GNB_SHA CORE_SHA UPLINK_IMSI_MANAGE_RAN UE_COUNT WIRE_EVIDENCE
+python3 - "$OUT/run.json" "$ROOT/patch/uplink-imsi-ue-w38.patch" "$OAI_BIN" "$OUT/ue-runtime.conf" "$UECAP" "$OUT/f1.pcap" <<'PY'
+import hashlib, json, os, pathlib, sys
+output, patch, binary, config, uecap, pcap = map(pathlib.Path, sys.argv[1:])
+def sha(path): return hashlib.sha256(path.read_bytes()).hexdigest()
+enabled = os.environ["ENABLE"] == "1"
+value = {
+    "schema": "uplink-imsi.run.v1", "run_id": os.environ["RUN_ID"], "mode": os.environ["MODE"],
+    "registration_identifier_mismatch_emulated": enabled,
+    "mitm_relay_observed": False, "radio_overshadowing_observed": False,
+    "suci_concealment_scheme": "null-scheme-testbed", "ue_count": int(os.environ["UE_COUNT"]),
+    "source_commit": "6d6782b48484efd935c14e834832032743f9b138", "ue_patch_sha256": sha(patch),
+    "ue_binary_sha256": sha(binary), "ue_config_sha256": sha(config), "uecap_sha256": sha(uecap),
+    "gnb_config_sha256": os.environ["GNB_SHA"], "core_config_sha256": os.environ["CORE_SHA"],
+    "f1_pcap_sha256": sha(pcap),
+    "wire_evidence": os.environ.get("WIRE_EVIDENCE", "measured"),
+    "ran_lifecycle": "managed" if os.environ.get("UPLINK_IMSI_MANAGE_RAN", "1") == "1" else "external-persistent",
+}
+output.write_text(json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n")
+PY
+python3 "$ROOT/analysis/verify_run.py" "$OUT"
+FINISHED=1
+echo "완료됨: mode=$MODE output=$OUT 식별요청=$IDENTITY_REQUEST_COUNT 재등록=$REREGISTER_COUNT"

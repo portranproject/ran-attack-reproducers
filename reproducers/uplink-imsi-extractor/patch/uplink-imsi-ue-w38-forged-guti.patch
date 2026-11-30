@@ -1,0 +1,111 @@
+첫 등록에 가짜 5G-GUTI 를 싣는다 - 해제와 재등록을 기다리지 않는 경로
+
+왜 필요한가. 종전 모양은 망이 준 GUTI 를 받은 뒤 재등록할 때만 가짜를 실었다. 그런데 망은
+등록을 마치면 단말을 곧 해제하므로(실측: GUTI 뒤 15줄) 재등록은 RRC_IDLE 에서 시작하고,
+그러려면 임의 접속을 다시 띄워야 한다. 여러 단말이 한 셀에 붙는 배치는 첫 접속을 벌리려고
+임의 접속 관문을 쓰는데 그 관문의 MAC 쪽은 첫 접속만 다루므로(SIB 수신 상태에서만 옮김)
+재등록은 어느 쪽도 임의 접속을 띄우지 않는다. 실측: 벌림 값 네 가지(3000, 1500, 800, 0)에서
+등록 요청 생성 5건, 임의 접속 0건, 식별 요청 0건.
+
+첫 등록은 이미 새 RRC 연결을 세우므로 그 경로를 지나간다. 그래서 첫 등록에 가짜를 싣는다.
+
+   종전                                   이 패치
+   첫 등록(SUCI) -> GUTI 받음              첫 등록에 가짜 GUTI -> 식별 요청 -> SUCI 가 평문으로
+     -> 망이 해제 -> 재등록 시도
+     -> 임의 접속 안 섬 -> 끝
+
+가짜 GUTI 의 GUAMI 는 진짜여야 한다. 바꾸면 AMF 가 다른 AMF 로 컨텍스트 이전을 먼저 시도해
+지역 조회 실패에 닿지 않는다. 그래서 망이 준 GUTI 하나를 기억해 그 GUAMI 에 바꾼 5G-TMSI 를
+붙인다. 한 판의 첫 단말은 아직 받은 GUTI 가 없으므로, 환경 변수로 파일을 주면 거기에 남기고
+다음 판이 읽는다 - 그러면 모든 단말이 첫 등록부터 가짜를 싣는다.
+
+환경 변수
+  OAI_UPLINK_ID_EXPOSURE_GUTI_FILE  기억한 GUTI 를 남기고 읽을 파일. 없으면 프로세스 안에서만 기억
+  OAI_UPLINK_ID_EXPOSURE_REPLAY     1 이면 받은 5G-TMSI 를 그대로 싣는다(재사용 모양)
+
+재사용 모양은 이 코어에서 식별 요청을 받지 못했다(실측: 가짜 등록 4건, 식별 요청 0건,
+등록 거절 0건). 바꾼 5G-TMSI 모양은 식별 요청 4건을 받았다. 기본은 바꾼 모양이다.
+
+적용 순서는 uplink-imsi-ue-w38.patch 뒤다(exposed_registration_tmsi 와 GUTI 기억칸을 쓴다).
+
+--- a/openair3/NAS/NR_UE/nr_nas_msg.c
++++ b/openair3/NAS/NR_UE/nr_nas_msg.c
+@@ -576,6 +576,39 @@
+   return assigned_tmsi ^ 0x5a5a0000u;
+ }
+ 
++/* 망이 준 5G-GUTI 하나를 기억함. 첫 등록에 실을 가짜 GUTI 의 GUAMI 로 씀 -
++     GUAMI 가 진짜여야 AMF 가 자기 지역에서 조회하고 실패해 식별 요청을 보냄 */
++static Guti5GSMobileIdentity_t exposure_seen_guti;
++static bool exposure_seen_guti_valid;
++
++/* 기억한 GUTI 를 파일에 남기고 읽음. 한 판의 첫 단말은 아직 받은 GUTI 가 없어 SUCI 로
++     가므로, 앞 판이 남긴 값을 읽으면 모든 단말이 첫 등록부터 가짜를 싣는다.
++     같은 바이너리가 쓰고 읽으므로 구조체를 그대로 씀 */
++static void exposure_store_guti(void)
++{
++  const char *path = getenv("OAI_UPLINK_ID_EXPOSURE_GUTI_FILE");
++  if (!path)
++    return;
++  FILE *f = fopen(path, "wb");
++  if (!f)
++    return;
++  fwrite(&exposure_seen_guti, sizeof(exposure_seen_guti), 1, f);
++  fclose(f);
++}
++
++static void exposure_load_guti(void)
++{
++  const char *path = getenv("OAI_UPLINK_ID_EXPOSURE_GUTI_FILE");
++  if (!path)
++    return;
++  FILE *f = fopen(path, "rb");
++  if (!f)
++    return;
++  if (fread(&exposure_seen_guti, sizeof(exposure_seen_guti), 1, f) == 1)
++    exposure_seen_guti_valid = true;
++  fclose(f);
++}
++
+ static int fill_guti(FGSMobileIdentity *mi, const Guti5GSMobileIdentity_t *guti)
+ {
+   AssertFatal(guti != NULL, "UE has no GUTI\n");
+@@ -979,7 +1012,27 @@
+     if (stagger_ms && atoi(stagger_ms) > 0)
+       usleep((useconds_t)atoi(stagger_ms) * 1000);
+   } else {
+-    size += fill_suci(&rr->fgsmobileidentity, nas->uicc);
++    /* 가짜 GUTI 를 실을 수 있으면 첫 등록부터 실음. 기억한 GUAMI 에 바꾼 5G-TMSI 를 붙임.
++         exposed_registration_tmsi 는 노출이 꺼져 있으면 받은 값을 그대로 돌려주므로
++         두 값이 같으면 종전대로 SUCI 로 감 */
++    if (!exposure_seen_guti_valid)
++      exposure_load_guti();
++    /* 재사용 모양은 받은 5G-TMSI 를 그대로 싣는다. 망이 그 컨텍스트를 찾아내지만
++         등록 요청의 무결성을 검증할 수 없어 영구 식별자를 묻는다 */
++    const char *replay = getenv("OAI_UPLINK_ID_EXPOSURE_REPLAY");
++    const bool replay_assigned = replay && atoi(replay) != 0;
++    uint32_t forged_tmsi = 0;
++    if (exposure_seen_guti_valid)
++      forged_tmsi = replay_assigned ? exposure_seen_guti.tmsi
++                                    : exposed_registration_tmsi(exposure_seen_guti.tmsi);
++    if (exposure_seen_guti_valid && (replay_assigned || forged_tmsi != exposure_seen_guti.tmsi)) {
++      Guti5GSMobileIdentity_t forged = exposure_seen_guti;
++      forged.tmsi = forged_tmsi;
++      size += fill_guti(&rr->fgsmobileidentity, &forged);
++      LOG_W(NAS, "UPLINK_ID_EXPOSURE 첫 등록에 가짜 5G-TMSI 0x%08x\n", forged.tmsi);
++    } else {
++      size += fill_suci(&rr->fgsmobileidentity, nas->uicc);
++    }
+   }
+ 
+   // Security Capability
+@@ -2045,6 +2098,9 @@
+   MessageDef *msg = itti_alloc_new_message(TASK_NAS_NRUE, 0, NAS_5GMM_IND);
+   nas_5gmm_ind_t *ind = &NAS_5GMM_IND(msg);
+   LOG_I(NR_RRC, "5G-GUTI: AMF pointer %u, AMF Set ID %u, 5G-TMSI %u \n", guti->amfpointer, guti->amfsetid, guti->tmsi);
++  exposure_seen_guti = *guti;
++  exposure_seen_guti_valid = true;
++  exposure_store_guti();
+   /* RRC 가 RRCSetupRequest 의 ng-5G-S-TMSI-Part1 에 쓸 값. 위의 로그 줄은 망이 준 값 그대로 남김 -
+        실행기가 그 줄로 정상 등록 수를 셈 */
+   const uint32_t exposed_tmsi = exposed_registration_tmsi(guti->tmsi);

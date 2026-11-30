@@ -1,8 +1,16 @@
 # 계보와 기여
 
-- 연구·공개 구현 근거: 5G-Spector 논문과 공개 저장소
-  - https://github.com/5GSEC/5G-Spector/tree/63e94b9ad8860298894ed7a94e52f00faea02719
-  - https://www.csl.sri.com/users/gehani/papers/NDSS-2024.5G-Spector.pdf
-- 차용: 공격 코드를 가져오지 않고 GUTI 연결→IdentityRequest 관측 계약만 재작성했다.
-- 자체 구현: threshold-bound control, emulation sequence, 가명화, replay·판정·봉인
-- 한계: 실제 IMSI/SUPI 노출과 RF 원인은 미관측
+- 연구 근거: 5G-Spector (NDSS 2024) 표 II 의 `Uplink IMSI Extractor`. 상향 등록 요청의 임시 식별자를
+  망이 모르는 값으로 만들면 망이 영구 식별자를 요구하게 되는 흐름
+- 차용: 그 흐름의 전제와 탐지 신호(아는 식별자로 왔는데 식별 요청을 받음, 또는 식별 요청이 창 안에 여러 건)
+- 자체 구현
+  - OAI w38 표준 인코더로 등록 요청의 `5G-TMSI` 와 RRC 의 `ng-5G-S-TMSI-Part1` 에 같은 값을 실음.
+    두 계층을 같이 바꿔야 하는 것은 AMF 가 NGAP 의 5G-S-TMSI 를 먼저 조회한다는 실측에서 나온 것임
+  - GUAMI 를 보존해 AMF 간 컨텍스트 이전 분기를 피하고 지역 조회 실패에 닿게 함
+  - 단말 5대의 재등록을 NAS 태스크에서 벌려 RA 경합으로 식별 요청이 문턱 아래로 떨어지는 것을 막음
+  - 단말 로그와 tshark 와이어 관측을 따로 세어 둘 다 맞을 때만 성립으로 판정, matched 3세트 봉인
+- 한계
+  - RF overshadowing 과 MITM 중계는 미검증. 단말이 자기 등록 요청에 바뀐 식별자를 실어 결과를 만듦
+  - 공격자의 IMSI 획득은 미검증. 이 테스트베드는 SUCI 은닉이 null scheme 이라 MSIN 이 가려지지 않지만,
+    Profile A 또는 B 배치에서는 식별 절차가 열리는 것까지만 성립함
+  - OTA 는 미검증

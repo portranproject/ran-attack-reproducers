@@ -1,0 +1,73 @@
+diff --git a/openair3/NAS/NR_UE/nr_nas_msg.c b/openair3/NAS/NR_UE/nr_nas_msg.c
+--- a/openair3/NAS/NR_UE/nr_nas_msg.c
++++ b/openair3/NAS/NR_UE/nr_nas_msg.c
+@@ -555,6 +555,27 @@
+   return sizeof(Suci5GSMobileIdentity_t);
+ }
+ 
++/* exposed_registration_tmsi: 등록 요청과 RRC 에 실을 5G-TMSI 를 돌려줌. 환경 변수가 없으면 받은 값 그대로임.
++     무엇을 노리는가: AMF 가 그 식별자로 단말을 찾지 못하면 SUCI 를 요구하고(TS 24.501 §5.4.3.2
++     "The AMF initiates the identification procedure by sending an IDENTITY REQUEST message to the UE"),
++     단말은 표준대로 IDENTITY RESPONSE 에 SUCI 를 실어 올림. 그 교환이 관측에 남는 것을 본다.
++     왜 한 함수에 모으나: NAS 등록 요청과 RRC 가 같은 값을 써야 AMF 의 NGAP 조회와 NAS 조회가 둘 다 실패함.
++     값을 두 곳에 따로 적으면 어긋남. 실측 2026-11-27: NAS 만 바꾸고 RRC 를 그대로 두었을 때 AMF 가 NGAP 의
++     5G-S-TMSI 로 단말을 찾아 식별 요청이 0건이었음.
++     환경 변수를 주지 않으면 같은 바이너리가 그대로 대조군임. 승인된 테스트베드 전용 */
++static uint32_t exposed_registration_tmsi(uint32_t assigned_tmsi)
++{
++  const char *expose_identifier = getenv("OAI_UPLINK_ID_EXPOSURE");
++  if (!expose_identifier || atoi(expose_identifier) == 0)
++    return assigned_tmsi;
++  const char *fixed_tmsi = getenv("OAI_UPLINK_ID_EXPOSURE_TMSI");
++  if (fixed_tmsi)
++    return (uint32_t)strtoul(fixed_tmsi, NULL, 0);
++  /* 망이 준 값에서 떼어 놓는 뒤집기 값. AMF 가 낮은 번호부터 할당하므로 상위 두 옥텟을 뒤집으면
++       다른 단말에 할당된 값과 겹치지 않음 */
++  return assigned_tmsi ^ 0x5a5a0000u;
++}
++
+ static int fill_guti(FGSMobileIdentity *mi, const Guti5GSMobileIdentity_t *guti)
+ {
+   AssertFatal(guti != NULL, "UE has no GUTI\n");
+@@ -936,6 +957,27 @@
+   // 5GMM Mobile Identity
+   if(nas->guti){
+     size += fill_guti(&rr->fgsmobileidentity, nas->guti);
++    /* 상향 식별자 노출 재현: 등록 요청에 실을 5G-GUTI 의 5G-TMSI 만 바꿈.
++         왜 이 자리인가: 저장한 nas->guti 는 건드리지 않으므로 식별 응답과 등록 해제가 쓰는 값은 그대로임.
++         첫 등록에는 걸리지 않음 - nas->guti 가 없으면 SUCI 경로로 감.
++         GUAMI(MCC, MNC, AMF Region/Set/Pointer)는 바꾸지 않음. 바꾸면 AMF 가 다른 AMF 로 컨텍스트
++         이전을 먼저 시도하는 분기로 가서 지역 조회 실패에 닿지 않음 */
++    const uint32_t assigned_tmsi = rr->fgsmobileidentity.guti.tmsi;
++    rr->fgsmobileidentity.guti.tmsi = exposed_registration_tmsi(assigned_tmsi);
++    if (rr->fgsmobileidentity.guti.tmsi != assigned_tmsi)
++      LOG_W(NAS,
++            "UPLINK_ID_EXPOSURE 등록 요청 5G-TMSI 0x%08x -> 0x%08x\n",
++            assigned_tmsi,
++            rr->fgsmobileidentity.guti.tmsi);
++    /* 재등록을 단말마다 벌림. NAS 태스크는 한 스레드라(nr-uesoftmodem.c 의 itti_create_task(TASK_NAS_NRUE))
++         등록 요청 하나를 만들 때마다 같은 시간을 쉬면 단말들의 요청이 그만큼씩 벌어짐.
++         왜 필요한가: 5대가 한꺼번에 재등록하면 RA 경합이 남. 실측 2026-11-27 에 한 대가 RNTI 를 얻지 못해
++         RNTI 0x0000 상태로 올릴 NAS 를 버렸고(no SRB established), 식별 요청이 4건이 되어
++         룰 문턱 5건에 한 건 모자라 경보가 서지 않았음.
++         이 자리인 이유: 첫 등록은 nas->guti 가 없어 SUCI 경로로 가므로 걸리지 않고, 재등록만 벌어짐 */
++    const char *stagger_ms = getenv("OAI_UPLINK_ID_EXPOSURE_STAGGER_MS");
++    if (stagger_ms && atoi(stagger_ms) > 0)
++      usleep((useconds_t)atoi(stagger_ms) * 1000);
+   } else {
+     size += fill_suci(&rr->fgsmobileidentity, nas->uicc);
+   }
+@@ -1991,7 +2033,12 @@
+   MessageDef *msg = itti_alloc_new_message(TASK_NAS_NRUE, 0, NAS_5GMM_IND);
+   nas_5gmm_ind_t *ind = &NAS_5GMM_IND(msg);
+   LOG_I(NR_RRC, "5G-GUTI: AMF pointer %u, AMF Set ID %u, 5G-TMSI %u \n", guti->amfpointer, guti->amfsetid, guti->tmsi);
+-  ind->fiveG_STMSI = nr_construct_5g_s_tmsi(guti->amfsetid, guti->amfpointer, guti->tmsi);
++  /* RRC 가 RRCSetupRequest 의 ng-5G-S-TMSI-Part1 에 쓸 값. 위의 로그 줄은 망이 준 값 그대로 남김 -
++       실행기가 그 줄로 정상 등록 수를 셈 */
++  const uint32_t exposed_tmsi = exposed_registration_tmsi(guti->tmsi);
++  ind->fiveG_STMSI = nr_construct_5g_s_tmsi(guti->amfsetid, guti->amfpointer, exposed_tmsi);
++  if (exposed_tmsi != guti->tmsi)
++    LOG_W(NAS, "UPLINK_ID_EXPOSURE RRC 5G-S-TMSI 의 5G-TMSI 0x%08x -> 0x%08x\n", guti->tmsi, exposed_tmsi);
+   itti_send_msg_to_task(TASK_RRC_NRUE, instance, msg);
+ }
+ 

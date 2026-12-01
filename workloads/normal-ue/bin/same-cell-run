@@ -297,6 +297,29 @@ stop_group() {
   kill -KILL -- "-$pid" 2>/dev/null || true
 }
 port_ready() { "$SS_CMD" -H -ltn 2>/dev/null | awk '{print $4}' | grep -Eq ":$1$"; }
+# clear_leftovers: 지난 실행이 남긴 단말, 브로커, 상태 디렉터리를 지운다.
+#   이유: 실패한 실행이나 Ctrl+C 는 UE 프로세스를 남길 수 있고, 그러면 다음 실행이 "기존 OAI UE가
+#   있습니다" 로 시작도 못 한다. 실측(2026-11-30): 한 실행이 시간 초과로 끝난 뒤 뒤이은 다섯 실행이
+#   전부 그 줄에서 1초 안에 멈췄음. 이 호스트에서 nr-uesoftmodem 과 브로커를 띄우는 것은 이 도구뿐임.
+#   부작용: 지운 것이 있으면 몇 개를 지웠는지 한 줄 찍는다. 조용히 지우면 다음 사람이 자기 실행이
+#   남의 단말을 껐다는 사실을 알 수 없다.
+clear_leftovers() {
+	local pid signal killed=0
+	for signal in TERM KILL; do
+		for pid in $(pgrep -x nr-uesoftmodem 2>/dev/null || true) \
+		           $(pgrep -f "$NORMAL_UE_BROKER_PY" 2>/dev/null || true); do
+			kill -"$signal" "$pid" 2>/dev/null && killed=$((killed + 1)) || true
+		done
+		(( killed == 0 )) && break
+		sleep 3
+		pgrep -x nr-uesoftmodem >/dev/null 2>&1 || break
+	done
+	if [[ -n $STATE && $STATE != / && -e $STATE && ! -L $STATE ]]; then
+		rm -rf -- "$STATE"
+		killed=$((killed + 1))
+	fi
+	(( killed == 0 )) || echo "== 지난 실행이 남긴 것을 정리했음 (처리 $killed건)"
+}
 # 원격 공격 호스트는 ssh 한 줄 명령만 받으므로 인자 하나짜리 문자열로 보낸다.
 remote_sh() {
   local index=$1 command=$2
@@ -675,6 +698,7 @@ if [[ $ACTION == run ]]; then
   [[ $COUNT =~ ^[1-9][0-9]*$ && $COUNT -le 7 ]] || fail "count는 1..7이어야 합니다"
   (( TOTAL_ENDPOINTS <= ${SAME_CELL_DIAGNOSTIC_MAX_ENDPOINTS:-15} )) \
     || fail "공격 UE endpoint와 normal UE 합계가 허용 한도를 넘었습니다: $TOTAL_ENDPOINTS"
+  clear_leftovers
   [[ ! -e $STATE ]] || fail "same-cell 상태 디렉터리가 이미 있습니다: $STATE"
   pgrep -x nr-uesoftmodem >/dev/null 2>&1 && fail "기존 OAI UE가 있습니다"
   mkdir -m 700 "$STATE"
@@ -1049,6 +1073,7 @@ if [[ $ACTION == start ]]; then
   [[ $RUN_ID =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]] || fail "안전한 session id가 필요합니다"
   [[ $COUNT =~ ^[1-9][0-9]*$ && $COUNT -le 7 ]] || fail "count는 1..7이어야 합니다"
   (( TOTAL_ENDPOINTS <= 11 )) || fail "attack slot과 normal UE 합계는 11 이하여야 합니다"
+  clear_leftovers
   [[ ! -e $STATE ]] || fail "same-cell 상태 디렉터리가 이미 있습니다: $STATE"
   pgrep -x nr-uesoftmodem >/dev/null 2>&1 && fail "기존 OAI UE가 있습니다"
   mkdir -m 700 "$STATE"

@@ -45,8 +45,11 @@ DEFAULT_NORMAL_POST_HOLD_S=${DEFAULT_NORMAL_POST_HOLD_S:-10}
 #	프로세스 7개는 증인 단말을 공격과 같은 주기에 돌리는 모드를 요구해 판정의 뜻이 바뀜
 UE_CONTEXT_ATTACK_UES_PER_PROCESS_MEDIUM=1
 UE_CONTEXT_ATTACK_UES_PER_PROCESS_HIGH=3
-UE_CONTEXT_NORMAL_COUNT=6
-#	high 는 정상 단말을 줄여 CPU 를 공격 쪽에 더 줌. 봉우리는 공격 단말의 재시도
+#	두 등급 모두 정상 단말 3대임. 6대로는 이 호스트에서 증인 단말이 붙지 못함 - 실측
+#	2026-12-01 c6i.2xlarge(8 vCPU): 정상 6대와 브로커와 기지국만으로 CPU 662%/800% 를 쓰고
+#	증인이 5/6 만 붙었음. 공격 단말을 얹으면 medium 은 4/6, high 는 준비 시간 초과로 멈췄음
+UE_CONTEXT_NORMAL_COUNT=3
+#	봉우리는 공격 단말의 재시도
 #	속도가 정하고 그 속도가 DU 의 CPU 에 묶여 있음(실측 2026-11-30 c6i.2xlarge:
 #	정상 10대에서 부하 29, 봉우리 64 / 정상 6대에서 81~113). 늘리는 쪽은 반증됐으므로
 #	줄이는 쪽을 씀

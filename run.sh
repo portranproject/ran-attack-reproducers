@@ -107,6 +107,90 @@ restore_terminal() {
 	STTY_SAVED=""
 	[ "$TTY" = 1 ] && printf '\033[?25h%s' "$RESET"
 }
+# 지난 실행이 남긴 프로세스, 상태 디렉터리, 잠금을 지움. 실행 직전, 정상 종료 뒤, Ctrl-C 중단 뒤에 부름
+#   이유: Ctrl-C 로 끊으면 ctl.sh 가 정리를 끝내지 못함(실측 2026-12-01). 남은 기지국이 rfsim
+#         포트를 쥐면 다음 실행의 브로커가 포트를 못 열고, 남은 상태 디렉터리와 잠금은
+#         실행기가 "이미 돌고 있다" 로 보고 거부함
+#   대상 목록을 손으로 적지 않고 트리에서 뽑는 이유: 공격이 추가될 때 목록이 어긋남.
+#         실행기 이름은 reproducers/*/bin 과 workloads/*/bin 의 파일 이름, 잠금과 상태
+#         경로는 그 파일들이 적어 둔 기본값에서 읽음(실측: 잠금 12개, 상태 3개)
+#
+#   순서가 결과를 바꿈. 단말을 먼저, 기지국을 마지막에 멈춤
+#
+#     1 단말에 SIGINT 한 번     OAI 단말은 첫 SIGINT 에 등록 해제를 코어로 보내고 5초 뒤 끝남
+#                               (nr-uesoftmodem.c 의 trigger_deregistration). 두 번째 신호는 즉시 종료
+#     2 최대 8초 기다림         그동안 기지국이 살아 있어야 등록 해제가 무선 구간을 지나감
+#     3 실행기, 브로커 TERM
+#     4 기지국 TERM             CU 의 ocu 는 우리 것이 아니라 건드리지 않음
+#     5 남은 것 KILL, 상태 디렉터리와 잠금 정리
+#
+#   등록 해제 없이 끊으면 코어는 그 가입자가 아직 붙어 있다고 보고 남음. 실측 2026-12-01: 두 시간
+#   동안 와이어에 등록 해제 0건, 그 뒤 한 가입자가 첫 인증부터 거절되는 상태로 남았음
+clear_stale_runtime() {
+	local sudo_cmd="" name pid removed=0 lock dir pattern waited
+	[ "$(id -u)" = 0 ] || sudo_cmd=sudo
+
+	# 1, 2: 단말에 SIGINT 한 번, 등록 해제가 나갈 시간을 줌
+	for pid in $(pgrep -x nr-uesoftmodem 2>/dev/null); do
+		$sudo_cmd kill -INT "$pid" 2>/dev/null && removed=$((removed + 1))
+	done
+	waited=0
+	while pgrep -x nr-uesoftmodem >/dev/null 2>&1 && [ "$waited" -lt 8 ]; do
+		sleep 1
+		waited=$((waited + 1))
+	done
+
+	# 3: 실행기와 브로커. 빌드, 봉인, 보고, 점검 도구는 실행 중인 공격이 아니므로 제외
+	for name in $(ls "$ROOT"/reproducers/*/bin/* "$ROOT"/workloads/*/bin/* 2>/dev/null \
+	              | xargs -n1 basename 2>/dev/null | sort -u); do
+		case $name in
+		*-build|*-seal|*-report|*-doctor|*-profile|*-bootstrap|*-verify) continue ;;
+		esac
+		for pid in $(pgrep -f "/$name\( \|\$\)" 2>/dev/null); do
+			[ "$pid" = "$$" ] && continue
+			$sudo_cmd kill "$pid" 2>/dev/null && removed=$((removed + 1))
+		done
+	done
+	for pattern in 'multi_ue_[0-9]*ue\.py' 'same_cell_broker\.py'; do
+		for pid in $(pgrep -f "$pattern" 2>/dev/null); do
+			$sudo_cmd kill "$pid" 2>/dev/null && removed=$((removed + 1))
+		done
+	done
+	[ "$removed" -gt 0 ] && sleep 3
+
+	# 4: 기지국
+	for pid in $(pgrep -x odu 2>/dev/null); do
+		$sudo_cmd kill "$pid" 2>/dev/null && removed=$((removed + 1))
+	done
+	waited=0
+	while pgrep -x odu >/dev/null 2>&1 && [ "$waited" -lt 5 ]; do
+		sleep 1
+		waited=$((waited + 1))
+	done
+
+	# 5: 남은 것 KILL, 상태 디렉터리와 잠금
+	for pid in $(pgrep -x nr-uesoftmodem 2>/dev/null) $(pgrep -x odu 2>/dev/null); do
+		$sudo_cmd kill -9 "$pid" 2>/dev/null
+	done
+	for dir in $(grep -rhoE '(STATE|STATE_DIR)=\$\{[A-Za-z_]+:-[^}]*\}' \
+	             "$ROOT"/reproducers/*/bin/* "$ROOT"/workloads/*/bin/* 2>/dev/null \
+	             | sed 's/.*:-//; s/}$//; s/\$RUN_ID/*/' | grep '^/' | sort -u); do
+		case $dir in
+		*/ran-reproducer/*|*/normal-ue*) $sudo_cmd rm -rf $dir ;;
+		esac
+	done
+	for lock in $(grep -rhoE 'LOCK_FILE=\$\{[A-Za-z_]+:-[^}]+\}' \
+	              "$ROOT"/reproducers/*/bin/* "$ROOT"/workloads/*/bin/* 2>/dev/null \
+	              | sed 's/.*:-//; s/}$//' | grep '^/' | sort -u); do
+		[ -e "$lock" ] || continue
+		$sudo_cmd flock -n "$lock" -c true >/dev/null 2>&1 || $sudo_cmd fuser -k "$lock" >/dev/null 2>&1
+	done
+
+	[ "$removed" -gt 0 ] && printf '지난 실행이 남긴 프로세스 %d개를 정리함\n' "$removed"
+	return 0
+}
+
+
 trap restore_terminal EXIT
 trap 'restore_terminal; echo; exit 130' INT TERM
 
@@ -249,6 +333,13 @@ pause() {
 SAME_CELL_IDS=(rrc-storm auth-timeout blind-dos uplink-credential-flood downlink-imsi ue-capability
 	uplink-identifier-exposure)
 
+# 한글은 두 칸을 차지하므로 printf 의 %-Ns(글자 수 기준)로는 열이 어긋남. 표시 폭으로 채움
+pad_display() {
+	local text=$1 width=$2 shown
+	shown=$(printf '%s' "$text" | wc -L)
+	printf '%s%*s' "$text" $(( width > shown ? width - shown : 2 )) ''
+}
+
 # 메뉴 옆 한 줄 설명. 공식 이름·유형·룰은 reproctl.py catalog 에서 읽음
 short_desc() {
 	case "$1" in
@@ -274,20 +365,20 @@ level_label() {
 
 # reproctl.py catalog --json 을 탭 구분 줄(id 룰 이름 active_mode 유형 별칭)로 바꿈
 load_catalog() {
-	local rows line ctl id rule name mode level aliases found
+	local rows line ctl id name mode level aliases found
 	rows=$(cd "$ROOT" && python3 tools/reproctl.py catalog --json | python3 -c '
 import json, sys
 for v in json.load(sys.stdin):
     print("\t".join([v["id"], ",".join(v["rule_ids"]), v["name"], v.get("active_mode", ""),
                      v["reproduction_level"], ",".join(v.get("aliases", []))]))
 ') || { echo "run.sh: 공격 목록을 읽지 못함 (python3 tools/reproctl.py catalog --json)" >&2; exit 2; }
-	A_ID=() A_RULE=() A_NAME=() A_MODE=() A_LEVEL=()
+	A_ID=() A_NAME=() A_MODE=() A_LEVEL=()
 	for ctl in "${SAME_CELL_IDS[@]}"; do
 		found=0
-		while IFS=$'\t' read -r id rule name mode level aliases; do
+		while IFS=$'\t' read -r id _ name mode level aliases; do
 			case ",$id,$aliases," in
 			*",$ctl,"*)
-				A_ID+=("$ctl") A_RULE+=("$rule") A_NAME+=("$name") A_MODE+=("$mode") A_LEVEL+=("$(level_label "$level")")
+				A_ID+=("$ctl") A_NAME+=("$name") A_MODE+=("$mode") A_LEVEL+=("$(level_label "$level")")
 				found=1
 				break ;;
 			esac
@@ -366,10 +457,10 @@ normal_ue_count_for() {
 rebuild_normal_rows
 
 draw_scene() {
-	local attack=$1 rule=$2 name=$3 r i
+	local attack=$1 name=$2 r i
 	GRID=() OUT=$'\033[H\033[2J'
 	for ((r = 0; r < STAGE_H; r++)); do GRID[$r]=$BLANK_LINE; done
-	put 0 2 "▶ $rule  $name" "$BOLD$RED_HIGHLIGHT"
+	put 0 2 "▶ $name" "$BOLD$RED_HIGHLIGHT"
 	put 1 2 "동작 설명 모션" "$DIM"
 	put 1 70 "${SCENE_HINT:-아무 키나 누르면 건너뜀}" "$DIM"
 	# 공격 UE
@@ -576,7 +667,7 @@ phase_bar() {
 render_frame() {
 	local attack=$1 t=$2 campaign=$3 idx i fn
 	for i in "${!A_ID[@]}"; do [ "${A_ID[$i]}" = "$attack" ] && idx=$i; done
-	draw_scene "$attack" "${A_RULE[$idx]}" "${A_NAME[$idx]}"
+	draw_scene "$attack" "${A_NAME[$idx]}"
 	# campaign 은 공격 phase 에서만 신호를 날림
 	if [ "$campaign" = 1 ] && { [ "$t" -lt 6 ] || [ "$t" -ge 20 ]; }; then
 		if [ "$t" -lt 6 ]; then
@@ -758,7 +849,7 @@ run_live() {
 	local dir rc=0 render_pid
 	dir=$(mktemp -d "${TMPDIR:-/tmp}/run-live.XXXXXX") || return 2
 	mkfifo "$dir/log" || { rm -rf "$dir"; return 2; }
-	# Ctrl-C 는 ctl.sh 가 받아 정리함. 여기서는 표시만 해 두고 정리 로그를 끝까지 보여 준 뒤 나감
+	# Ctrl-C 는 표시만 해 두고 정리 로그를 끝까지 보여 준 뒤, clear_stale_runtime 으로 남은 것을 지움
 	LIVE_INT=0
 	trap 'LIVE_INT=1' INT TERM
 	STTY_SAVED=$(stty -g 2>/dev/null)
@@ -775,7 +866,7 @@ run_live() {
 	restore_terminal
 	rm -rf "$dir"
 	trap 'restore_terminal; echo; exit 130' INT TERM
-	[ "$LIVE_INT" = 1 ] && { echo; exit 130; }
+	[ "$LIVE_INT" = 1 ] && { clear_stale_runtime; echo; exit 130; }
 	return "$rc"
 }
 
@@ -787,7 +878,7 @@ action_menu() {
 	local profile=$1 idx=$2 attack mode label run_id campaign_id run_count saved_count
 	local -a du_args
 	attack=${A_ID[$idx]} mode=${A_MODE[$idx]}
-	label="${A_RULE[$idx]} ${A_NAME[$idx]}"
+	label="${A_NAME[$idx]}"
 	# 공격 실행은 DU 에서만 돈다. 탐지 결과는 CU 에서 따로 돌고 있는 계측기와 탐지 엔진이 낸다.
 	# blind-dos 도 같다. 피해 단말의 48비트 5G-S-TMSI 는 CU 의 AMF 로그가 아니라 단말 로그에서
 	# 읽으므로(reproducers/blind-dos/bin/blind-p5-hook 의 CU_EVIDENCE 설명) CU 에 붙을 이유가 없다.
@@ -819,13 +910,14 @@ action_menu() {
 		items+=("same-cell campaign   final-live 단말 패치 7종 × control→active 3세트")
 		actions+=(final-live)
 		DETAILS+=("./tools/ctl.sh same-cell campaign eval-live --profile $profile --sets 3 --enable  (최종 평가 7종)")
-		items+=("same-cell campaign   eval-live 최종 평가 7종 (L3-14 대신 AN-02)")
+		items+=("same-cell campaign   eval-live 최종 평가 7종 (단말 성능 정보 탈취 대신 상향 IMSI 노출)")
 		actions+=(eval-live)
 		choose "작업 선택" "${items[@]}" || return 0
 		DETAILS=()
 		case "${actions[$CHOICE]}" in
 		doctor) run_ctl "$profile" same-cell doctor --profile "$profile" ${du_args[@]+"${du_args[@]}"} ;;
 		run:*)
+			clear_stale_runtime
 			severity=${actions[$CHOICE]#run:}
 			LIVE_ATTACK=$attack LIVE_CAMPAIGN=0
 			saved_count=$NORMAL_UE_COUNT
@@ -838,15 +930,18 @@ action_menu() {
 				run_id=$(automatic_id "sc-$attack-$mode")
 				run_ctl "$profile" same-cell run "$attack" --profile "$profile" --mode "$mode" --run-id "$run_id" --enable ${du_args[@]+"${du_args[@]}"}
 			fi
+			clear_stale_runtime
 			LIVE_ATTACK=""
 			NORMAL_UE_COUNT=$saved_count
 			rebuild_normal_rows ;;
 		final-live)
+			clear_stale_runtime
 			campaign_id=$(automatic_id l3)
 			LIVE_ATTACK=$attack LIVE_CAMPAIGN=1
 			run_ctl "$profile" same-cell campaign final-live --profile "$profile" --campaign-id "$campaign_id" --sets 3 --enable
 			LIVE_ATTACK="" ;;
 		eval-live)
+			clear_stale_runtime
 			# CAMPAIGN_ID 가 24자를 넘지 않게 접두사는 2자로 둠
 			campaign_id=$(automatic_id ev)
 			LIVE_ATTACK=$attack LIVE_CAMPAIGN=1
@@ -864,10 +959,10 @@ attack_menu() {
 		[ "$TRANSPORT" = usrp ] || CRUMB="$CRUMB › DU 설정 $profile"
 		items=() DETAILS=()
 		for i in "${!A_ID[@]}"; do
-			items+=("$(printf '%-8s %-26s %s' "${A_RULE[$i]}" "${A_ID[$i]}" "$(short_desc "${A_ID[$i]}")")")
+			items+=("$(pad_display "${A_NAME[$i]}" 22)$(short_desc "${A_ID[$i]}")")
 			DETAILS+=("${A_NAME[$i]} · ${A_LEVEL[$i]} · active=${A_MODE[$i]}")
 		done
-		local title="공격 선택 (L3 7종과 AN-02, 정상 UE ${NORMAL_UE_COUNT}대와 같은 셀)"
+		local title="공격 선택 (7종, 정상 UE ${NORMAL_UE_COUNT}대와 같은 셀)"
 		[ "$TRANSPORT" = zmq ] || title="USRP ↔ gNB 공격 모션 선택 (OTA 실행 adapter 준비 중)"
 		choose "$title" "${items[@]}" || { DETAILS=(); return 0; }
 		DETAILS=()

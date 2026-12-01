@@ -266,6 +266,15 @@ def main(argv: list[str]) -> int:
                     .replace("__DU_PRIVATE_IP__", du_ip))
             if "__" in text and re.search(r"__[A-Z_]+__", text):
                 fail(f"치환하지 못한 자리표가 남았습니다: {name}")
+            # 자리표 검사만으로는 예제에 직접 적힌 주소를 못 본다. 그 주소가 남으면 기지국이
+            # 자기 것이 아닌 주소에 bind 하려다 "Cannot assign requested address" 로 죽고,
+            # 렌더는 경고 없이 끝나므로 원인이 설정이라는 것이 드러나지 않는다.
+            stray = sorted({
+                found for found in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text)
+                if found not in {cu_ip, du_ip} and not found.startswith("127.")
+            })
+            if stray:
+                fail(f"기지국 설정에 설정값이 아닌 주소가 남았습니다: {name} -> {', '.join(stray)}")
             target = gnb_dir / name
             if target.is_symlink():
                 fail(f"기지국 설정 경로가 심볼릭 링크입니다: {target}")

@@ -1,6 +1,6 @@
 # p5 실측 구성. CU/DU 주소는 배포 환경에 맞게 바꾼다.
-f1ap: { addrs: 172.31.5.10, bind_addrs: 172.31.5.11 }
-f1u:  { socket: [ { bind_addr: 172.31.5.11 } ] }
+f1ap: { addrs: __CU_PRIVATE_IP__, bind_addrs: __DU_PRIVATE_IP__ }
+f1u:  { socket: [ { bind_addr: __DU_PRIVATE_IP__ } ] }
 
 ru_sdr:
   device_driver: zmq
@@ -40,7 +40,7 @@ log:
 
 e2:
   enable_du_e2: true
-  addrs: 172.31.5.10
-  bind_addrs: 172.31.5.11
+  addrs: __CU_PRIVATE_IP__
+  bind_addrs: __DU_PRIVATE_IP__
   port: 36421
   e2sm_kpm_enabled: true

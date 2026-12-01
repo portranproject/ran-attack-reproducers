@@ -115,7 +115,9 @@ case $ACTION in
       [[ $pid =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null \
         || fail "DU process is not alive"
     fi
-    grep -Eqi 'F1 Setup procedure successful|E2 Setup procedure successful' "$P5_DU_LOG" \
+    # 이 DU 빌드는 "F1 Setup: Procedure completed successfully." 로 찍는다(실측 2026-12-01).
+    # E2 쪽 줄은 Near-RT RIC 가 떠 있어야 나오고 이 묶음은 RIC 를 띄우지 않는다
+    grep -Eqi 'F1 Setup: Procedure completed successfully' "$P5_DU_LOG" \
       || fail "DU is not F1/E2 ready"
     ;;
   endpoint-ready)

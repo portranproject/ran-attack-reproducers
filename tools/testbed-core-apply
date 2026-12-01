@@ -3,6 +3,8 @@
 #   CU 인스턴스에서 돌림. 컨테이너를 재시작하지 않으므로 N2 연결과 그것을 보는 계측기가
 #   끊기지 않음. 등록은 mongo 문서 삽입이고 코어 설정 파일은 건드리지 않음.
 #   실패 시 종료 코드 2. 전후 가입자 수를 찍으므로 몇 명이 늘었는지 읽는 쪽에서 셀 수 있음.
+#   코어 컨테이너는 켜질 때마다 자기 기본 가입자로 첫 IMSI 를 덮어쓰므로 코어를 켤 때마다 다시 돌려야 함
+#   (CU 의 workspace/ctl.sh start 가 코어 기동 직후 이 도구를 부름).
 set -euo pipefail
 umask 077
 
@@ -47,6 +49,31 @@ docker exec "$CORE_CONTAINER" chmod 600 "$remote"
 docker exec "$CORE_CONTAINER" python3 /open5gs/add_users.py \
 	--mongodb 127.0.0.1 --subscriber_data "$remote" >/dev/null \
 	|| fail "가입자 등록에 실패했습니다"
+
+# 등록 뒤 묶음의 가입자마다 코어에 저장된 키를 대조함. 가입자 수만 보면, 이미 있던 가입자의 키가
+# 다를 때도 수가 맞아 성공으로 지나감. 실측 2026-12-01: 코어 컨테이너가 켜질 때마다 자기 기본
+# 가입자(환경 변수 SUBSCRIBER_DB)로 첫 IMSI 를 다른 키로 덮어썼고, 수는 그대로라 "등록 완료" 가
+# 찍혔음. 그 단말은 첫 인증부터 거절되었음. 키는 출력하지 않고 IMSI 만 찍음
+check=$(docker exec "$CORE_CONTAINER" python3 -c "
+import csv, pymongo
+db = pymongo.MongoClient('mongodb://127.0.0.1:27017/open5gs').open5gs
+total = mismatched = 0
+for row in csv.reader(open('$remote')):
+    if not row or row[0].lstrip().startswith('#'):
+        continue
+    total += 1
+    imsi, key, opc = row[1], row[2].lower(), row[4].lower()
+    security = (db.subscribers.find_one({'imsi': imsi}) or {}).get('security') or {}
+    if (security.get('k') or '').lower() != key or (security.get('opc') or '').lower() != opc:
+        mismatched += 1
+        print('키 불일치', imsi)
+print('대조', total, mismatched)
+" 2>&1) || fail "코어 키를 대조하지 못했습니다"
+printf '%s\n' "$check" | grep '^키 불일치' || true
+read -r _ checked mismatched <<<"$(printf '%s\n' "$check" | grep '^대조' | tail -1)"
+[[ ${checked:-0} -gt 0 ]] || fail "대조한 가입자가 없습니다"
+echo "키 대조: ${checked}명 중 불일치 ${mismatched}명"
+(( mismatched == 0 )) || fail "코어에 저장된 키가 묶음과 다른 가입자가 있습니다"
 
 after=$(count_subscribers) || fail "등록 뒤 가입자 수를 읽지 못했습니다"
 expected=$(grep -cv '^[[:space:]]*#' "$CSV")

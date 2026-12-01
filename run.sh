@@ -348,6 +348,21 @@ resolve_normal_ue_count() {
 	[[ $value =~ ^[1-9][0-9]*$ ]] && NORMAL_UE_COUNT=$value
 	rebuild_normal_rows
 }
+
+# 공격과 등급이 정하는 실제 대수. UE 컨텍스트 고갈의 high 는 공격 단말이 늘어 같은 끝점 상한을
+# 나눠 쓰므로 정상 단말이 줄어든다. 그 수를 묶는 자리(tools/ctl.sh)가 상수로 들고 있으므로
+# 그 파일에서 읽어 한 곳만 본다. 못 읽으면 프로필 기본값을 그대로 쓴다.
+normal_ue_count_for() {
+	local attack=$1 severity=$2 key value
+	case $attack in
+	rrc-storm)
+		key=UE_CONTEXT_NORMAL_COUNT
+		[ "$severity" = high ] && key=UE_CONTEXT_NORMAL_COUNT_HIGH
+		value=$(sed -n "s/^$key=\\([1-9][0-9]*\\)$/\\1/p" "$ROOT/tools/ctl.sh" | tail -1)
+		[[ $value =~ ^[1-9][0-9]*$ ]] && { printf '%s\n' "$value"; return 0; } ;;
+	esac
+	printf '%s\n' "$NORMAL_UE_COUNT"
+}
 rebuild_normal_rows
 
 draw_scene() {
@@ -769,7 +784,7 @@ automatic_id() { printf '%s-%s-%04x' "$1" "$(date -u +%Y%m%dT%H%M%SZ)" "$RANDOM"
 
 # 공격 하나에 대한 작업 메뉴
 action_menu() {
-	local profile=$1 idx=$2 attack mode label run_id campaign_id
+	local profile=$1 idx=$2 attack mode label run_id campaign_id run_count saved_count
 	local -a du_args
 	attack=${A_ID[$idx]} mode=${A_MODE[$idx]}
 	label="${A_RULE[$idx]} ${A_NAME[$idx]}"
@@ -790,12 +805,13 @@ action_menu() {
 		items=("same-cell doctor     정상 UE ${NORMAL_UE_COUNT}대 same-cell 실행 준비 점검")
 		actions=(doctor)
 		for severity in "${severities[@]}"; do
+			run_count=$(normal_ue_count_for "$attack" "$severity")
 			if (( ${#severities[@]} > 1 )); then
 				DETAILS+=("./tools/ctl.sh same-cell run $attack --profile $profile --mode $mode --severity $severity --enable ${du_args[*]}")
-				items+=("same-cell run        $mode (공격 phase 실행 · $severity)")
+				items+=("same-cell run        $mode (공격 phase 실행 · $severity · 정상 UE ${run_count}대)")
 			else
 				DETAILS+=("./tools/ctl.sh same-cell run $attack --profile $profile --mode $mode --enable ${du_args[*]}")
-				items+=("same-cell run        $mode (공격 phase 실행)")
+				items+=("same-cell run        $mode (공격 phase 실행 · 정상 UE ${run_count}대)")
 			fi
 			actions+=("run:$severity")
 		done
@@ -812,6 +828,9 @@ action_menu() {
 		run:*)
 			severity=${actions[$CHOICE]#run:}
 			LIVE_ATTACK=$attack LIVE_CAMPAIGN=0
+			saved_count=$NORMAL_UE_COUNT
+			NORMAL_UE_COUNT=$(normal_ue_count_for "$attack" "$severity")
+			rebuild_normal_rows
 			if (( ${#severities[@]} > 1 )); then
 				run_id=$(automatic_id "sc-$attack-$mode-$severity")
 				run_ctl "$profile" same-cell run "$attack" --profile "$profile" --mode "$mode" --run-id "$run_id" --severity "$severity" --enable ${du_args[@]+"${du_args[@]}"}
@@ -819,7 +838,9 @@ action_menu() {
 				run_id=$(automatic_id "sc-$attack-$mode")
 				run_ctl "$profile" same-cell run "$attack" --profile "$profile" --mode "$mode" --run-id "$run_id" --enable ${du_args[@]+"${du_args[@]}"}
 			fi
-			LIVE_ATTACK="" ;;
+			LIVE_ATTACK=""
+			NORMAL_UE_COUNT=$saved_count
+			rebuild_normal_rows ;;
 		final-live)
 			campaign_id=$(automatic_id l3)
 			LIVE_ATTACK=$attack LIVE_CAMPAIGN=1

@@ -2,7 +2,7 @@
   "schema": "ran-reproducer.module.v1",
   "id": "uplink-identifier-exposure",
   "module": "uplink-imsi-extractor",
-  "name": "상향 식별자 불일치 후 SUCI 노출",
+  "name": "상향 IMSI 노출",
   "aliases": ["uplink-imsi", "an-02"],
   "rule_ids": ["AN-02"],
   "reproduction_level": "protocol-result-emulation",

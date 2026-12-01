@@ -2,7 +2,7 @@
   "schema": "ran-reproducer.module.v1",
   "id": "downlink-identifier-exposure",
   "module": "downlink-imsi-extractor",
-  "name": "비정상 Identity Response·식별자 노출",
+  "name": "하향 IMSI 노출",
   "aliases": ["downlink-imsi", "downlink-imsi-extractor"],
   "rule_ids": ["L3-24"],
   "reproduction_level": "protocol-result-emulation",

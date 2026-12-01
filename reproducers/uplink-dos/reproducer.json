@@ -2,7 +2,7 @@
   "schema": "ran-reproducer.module.v1",
   "id": "uplink-credential-flood",
   "module": "uplink-dos",
-  "name": "무효·위조 자격증명 실패 플러드형 상향 DoS",
+  "name": "등록 폭주 공격",
   "aliases": ["uplink-l3-21", "credential-flood"],
   "rule_ids": ["L3-21"],
   "reproduction_level": "protocol",

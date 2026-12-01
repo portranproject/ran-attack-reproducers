@@ -2,7 +2,7 @@
   "schema": "ran-reproducer.module.v1",
   "id": "blind-dos",
   "module": "blind-dos",
-  "name": "현재 유효 5G-GUTI 재사용형 Blind DoS",
+  "name": "Blind-DoS",
   "aliases": ["blind"],
   "rule_ids": ["L3-20"],
   "reproduction_level": "protocol",

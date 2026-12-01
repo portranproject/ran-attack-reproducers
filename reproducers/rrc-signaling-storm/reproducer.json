@@ -2,7 +2,7 @@
   "schema": "ran-reproducer.module.v1",
   "id": "rrc-context-exhaustion",
   "module": "rrc-signaling-storm",
-  "name": "RRC UE 컨텍스트 고갈",
+  "name": "UE 컨텍스트 고갈",
   "aliases": ["rrc-storm", "rrc-signaling-storm"],
   "rule_ids": ["L3-01-V"],
   "reproduction_level": "protocol",

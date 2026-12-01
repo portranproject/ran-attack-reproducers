@@ -2,7 +2,7 @@
   "schema": "ran-reproducer.module.v1",
   "id": "authentication-timeout-exhaustion",
   "module": "authentication-timeout-exhaustion",
-  "name": "인증 응답 미전송형 연결 컨텍스트 고갈 (NAS 고갈)",
+  "name": "인증단계 고착",
   "aliases": ["auth-timeout", "nas-exhaustion"],
   "rule_ids": ["L3-01-O"],
   "reproduction_level": "protocol",

@@ -8,8 +8,8 @@
 #     글자 테두리(╗║╚)  가장 어둡게. 면 뒤의 그림자로 보임   RED_SHADOW
 #     기지국          안테나 블록은 면과 같은 단계, 철탑 선은 RED_DEEP
 #
-# [2] 공격 목록은 ./tools/reproctl.py catalog --json 에서 L3 7종만 읽음 (ctl.sh 를 source 하지 않음)
-# [3] 실행은 ctl.sh 의 same-cell doctor / run / campaign l3-live 만 씀. 다른 실행 경로 없음
+# [2] 공격 목록은 ./tools/reproctl.py catalog --json 에서 L3 7종과 AN-02 를 읽음 (ctl.sh 를 source 하지 않음)
+# [3] 실행은 ctl.sh 의 same-cell doctor / run / campaign final-live 만 씀. 다른 실행 경로 없음
 # [4] 공격 실행 중에는 위쪽에 공격 모션을 반복하고 아래쪽에 ctl.sh 출력을 실시간으로 흘림
 #     (bash 5 이상·창 높이 31줄 이상일 때. 아니면 실행 전 인트로 모션 뒤 출력만 흘림)
 #
@@ -107,6 +107,90 @@ restore_terminal() {
 	STTY_SAVED=""
 	[ "$TTY" = 1 ] && printf '\033[?25h%s' "$RESET"
 }
+# 지난 실행이 남긴 프로세스, 상태 디렉터리, 잠금을 지움. 실행 직전, 정상 종료 뒤, Ctrl-C 중단 뒤에 부름
+#   이유: Ctrl-C 로 끊으면 ctl.sh 가 정리를 끝내지 못함(실측 2026-12-01). 남은 기지국이 rfsim
+#         포트를 쥐면 다음 실행의 브로커가 포트를 못 열고, 남은 상태 디렉터리와 잠금은
+#         실행기가 "이미 돌고 있다" 로 보고 거부함
+#   대상 목록을 손으로 적지 않고 트리에서 뽑는 이유: 공격이 추가될 때 목록이 어긋남.
+#         실행기 이름은 reproducers/*/bin 과 workloads/*/bin 의 파일 이름, 잠금과 상태
+#         경로는 그 파일들이 적어 둔 기본값에서 읽음(실측: 잠금 12개, 상태 3개)
+#
+#   순서가 결과를 바꿈. 단말을 먼저, 기지국을 마지막에 멈춤
+#
+#     1 단말에 SIGINT 한 번     OAI 단말은 첫 SIGINT 에 등록 해제를 코어로 보내고 5초 뒤 끝남
+#                               (nr-uesoftmodem.c 의 trigger_deregistration). 두 번째 신호는 즉시 종료
+#     2 최대 8초 기다림         그동안 기지국이 살아 있어야 등록 해제가 무선 구간을 지나감
+#     3 실행기, 브로커 TERM
+#     4 기지국 TERM             CU 의 ocu 는 우리 것이 아니라 건드리지 않음
+#     5 남은 것 KILL, 상태 디렉터리와 잠금 정리
+#
+#   등록 해제 없이 끊으면 코어는 그 가입자가 아직 붙어 있다고 보고 남음. 실측 2026-12-01: 두 시간
+#   동안 와이어에 등록 해제 0건, 그 뒤 한 가입자가 첫 인증부터 거절되는 상태로 남았음
+clear_stale_runtime() {
+	local sudo_cmd="" name pid removed=0 lock dir pattern waited
+	[ "$(id -u)" = 0 ] || sudo_cmd=sudo
+
+	# 1, 2: 단말에 SIGINT 한 번, 등록 해제가 나갈 시간을 줌
+	for pid in $(pgrep -x nr-uesoftmodem 2>/dev/null); do
+		$sudo_cmd kill -INT "$pid" 2>/dev/null && removed=$((removed + 1))
+	done
+	waited=0
+	while pgrep -x nr-uesoftmodem >/dev/null 2>&1 && [ "$waited" -lt 8 ]; do
+		sleep 1
+		waited=$((waited + 1))
+	done
+
+	# 3: 실행기와 브로커. 빌드, 봉인, 보고, 점검 도구는 실행 중인 공격이 아니므로 제외
+	for name in $(ls "$ROOT"/reproducers/*/bin/* "$ROOT"/workloads/*/bin/* 2>/dev/null \
+	              | xargs -n1 basename 2>/dev/null | sort -u); do
+		case $name in
+		*-build|*-seal|*-report|*-doctor|*-profile|*-bootstrap|*-verify) continue ;;
+		esac
+		for pid in $(pgrep -f "/$name\( \|\$\)" 2>/dev/null); do
+			[ "$pid" = "$$" ] && continue
+			$sudo_cmd kill "$pid" 2>/dev/null && removed=$((removed + 1))
+		done
+	done
+	for pattern in 'multi_ue_[0-9]*ue\.py' 'same_cell_broker\.py'; do
+		for pid in $(pgrep -f "$pattern" 2>/dev/null); do
+			$sudo_cmd kill "$pid" 2>/dev/null && removed=$((removed + 1))
+		done
+	done
+	[ "$removed" -gt 0 ] && sleep 3
+
+	# 4: 기지국
+	for pid in $(pgrep -x odu 2>/dev/null); do
+		$sudo_cmd kill "$pid" 2>/dev/null && removed=$((removed + 1))
+	done
+	waited=0
+	while pgrep -x odu >/dev/null 2>&1 && [ "$waited" -lt 5 ]; do
+		sleep 1
+		waited=$((waited + 1))
+	done
+
+	# 5: 남은 것 KILL, 상태 디렉터리와 잠금
+	for pid in $(pgrep -x nr-uesoftmodem 2>/dev/null) $(pgrep -x odu 2>/dev/null); do
+		$sudo_cmd kill -9 "$pid" 2>/dev/null
+	done
+	for dir in $(grep -rhoE '(STATE|STATE_DIR)=\$\{[A-Za-z_]+:-[^}]*\}' \
+	             "$ROOT"/reproducers/*/bin/* "$ROOT"/workloads/*/bin/* 2>/dev/null \
+	             | sed 's/.*:-//; s/}$//; s/\$RUN_ID/*/' | grep '^/' | sort -u); do
+		case $dir in
+		*/ran-reproducer/*|*/normal-ue*) $sudo_cmd rm -rf $dir ;;
+		esac
+	done
+	for lock in $(grep -rhoE 'LOCK_FILE=\$\{[A-Za-z_]+:-[^}]+\}' \
+	              "$ROOT"/reproducers/*/bin/* "$ROOT"/workloads/*/bin/* 2>/dev/null \
+	              | sed 's/.*:-//; s/}$//' | grep '^/' | sort -u); do
+		[ -e "$lock" ] || continue
+		$sudo_cmd flock -n "$lock" -c true >/dev/null 2>&1 || $sudo_cmd fuser -k "$lock" >/dev/null 2>&1
+	done
+
+	[ "$removed" -gt 0 ] && printf '지난 실행이 남긴 프로세스 %d개를 정리함\n' "$removed"
+	return 0
+}
+
+
 trap restore_terminal EXIT
 trap 'restore_terminal; echo; exit 130' INT TERM
 
@@ -244,8 +328,17 @@ pause() {
 
 # ── 공격 목록 ─────────────────────────────────────────────────────────────
 
-# same-cell 대상 L3 7종. 순서와 ID 는 ctl.sh same-cell campaign 의 attacks 배열과 같음
-SAME_CELL_IDS=(rrc-storm auth-timeout blind-dos uplink-credential-flood downlink-imsi ue-capability l3-06)
+# same-cell 대상 7종. 앞 6개는 ctl.sh same-cell campaign final-live 의 attacks 배열과 순서, ID 가 같음
+# 마지막 uplink-identifier-exposure 는 eval-live 묶음이 ue-capability 대신 넣는 상향 식별자 노출임
+SAME_CELL_IDS=(rrc-storm auth-timeout blind-dos uplink-credential-flood downlink-imsi ue-capability
+	uplink-identifier-exposure)
+
+# 한글은 두 칸을 차지하므로 printf 의 %-Ns(글자 수 기준)로는 열이 어긋남. 표시 폭으로 채움
+pad_display() {
+	local text=$1 width=$2 shown
+	shown=$(printf '%s' "$text" | wc -L)
+	printf '%s%*s' "$text" $(( width > shown ? width - shown : 2 )) ''
+}
 
 # 메뉴 옆 한 줄 설명. 공식 이름·유형·룰은 reproctl.py catalog 에서 읽음
 short_desc() {
@@ -256,7 +349,7 @@ short_desc() {
 	uplink-credential-flood) echo "10초 안 무효·위조 자격증명 등록 실패 10회" ;;
 	downlink-imsi) echo "인증 대신 Identity Response(SUCI) 식별자 노출" ;;
 	ue-capability) echo "보안 전 요청 없는 UECapabilityInformation 주입" ;;
-	l3-06) echo "요청 없는 NAS SecurityModeReject, 카운터 어긋남" ;;
+	uplink-identifier-exposure) echo "단말 5대가 망이 모르는 5G-TMSI 를 실어 SUCI 요구 유발" ;;
 	esac
 }
 
@@ -272,20 +365,20 @@ level_label() {
 
 # reproctl.py catalog --json 을 탭 구분 줄(id 룰 이름 active_mode 유형 별칭)로 바꿈
 load_catalog() {
-	local rows line ctl id rule name mode level aliases found
+	local rows line ctl id name mode level aliases found
 	rows=$(cd "$ROOT" && python3 tools/reproctl.py catalog --json | python3 -c '
 import json, sys
 for v in json.load(sys.stdin):
     print("\t".join([v["id"], ",".join(v["rule_ids"]), v["name"], v.get("active_mode", ""),
                      v["reproduction_level"], ",".join(v.get("aliases", []))]))
 ') || { echo "run.sh: 공격 목록을 읽지 못함 (python3 tools/reproctl.py catalog --json)" >&2; exit 2; }
-	A_ID=() A_RULE=() A_NAME=() A_MODE=() A_LEVEL=()
+	A_ID=() A_NAME=() A_MODE=() A_LEVEL=()
 	for ctl in "${SAME_CELL_IDS[@]}"; do
 		found=0
-		while IFS=$'\t' read -r id rule name mode level aliases; do
+		while IFS=$'\t' read -r id _ name mode level aliases; do
 			case ",$id,$aliases," in
 			*",$ctl,"*)
-				A_ID+=("$ctl") A_RULE+=("$rule") A_NAME+=("$name") A_MODE+=("$mode") A_LEVEL+=("$(level_label "$level")")
+				A_ID+=("$ctl") A_NAME+=("$name") A_MODE+=("$mode") A_LEVEL+=("$(level_label "$level")")
 				found=1
 				break ;;
 			esac
@@ -296,7 +389,7 @@ for v in json.load(sys.stdin):
 
 # ── 공격 애니메이션 ───────────────────────────────────────────────────────
 #
-#   무대는 22줄 × 100열 격자임. 왼쪽 위 공격 UE, 왼쪽 아래 정상 UE 5대, 오른쪽 gNB 철탑
+#   무대는 22줄 × 100열 격자임. 왼쪽 위 공격 UE, 왼쪽 아래 정상 UE 풀, 오른쪽 gNB 철탑
 #
 #   put 줄 열 글자 [색]   한 프레임의 그림을 OUT(화면용)과 GRID(텍스트 저장용)에 같이 씀
 #   프레임마다 OUT 을 한 번에 찍어 깜빡임을 줄임
@@ -321,13 +414,53 @@ put() {
 }
 
 # 정상 UE 다섯 대의 줄 번호
-NORMAL_ROW=(12 14 16 18 20)
+# 정상 UE 대수와 그릴 줄. 대수를 화면 문구와 그림에 직접 적으면 설정을 바꿀 때 반드시 어긋나므로
+# 묶는 자리(ctl.sh)에 물어서 쓴다. 프로필을 고른 뒤에 불러야 하므로 쓰기 직전에 한 번 정한다
+NORMAL_UE_COUNT=5
+NORMAL_ROW=()
+rebuild_normal_rows() {
+	NORMAL_ROW=()
+	local index
+	for ((index = 0; index < NORMAL_UE_COUNT; index++)); do
+		# 5대까지는 한 줄 띄워 그리고, 그보다 많으면 붙여 그린다. 21줄은 상태 문구가 쓴다
+		if (( NORMAL_UE_COUNT <= 5 )); then
+			NORMAL_ROW+=( $((12 + index * 2)) )
+		else
+			NORMAL_ROW+=( $((12 + index)) )
+		fi
+	done
+}
+# 대수는 프로필 conf 가 정하고 reproctl 이 env 로 내보낸다. ctl.sh 에 묻지 않는 이유는 그것이
+# 저장소 전체를 해시해 화면 그리기에서 부르기엔 무겁기 때문이다. 못 읽으면 기본값으로 그린다
+resolve_normal_ue_count() {
+	local profile=$1 value
+	value=$(python3 "$ROOT/tools/reproctl.py" env --profile "$profile" </dev/null 2>/dev/null \
+		| sed -n 's/^NORMAL_UE_DEFAULT_COUNT=\([1-9][0-9]*\)$/\1/p' | tail -1) || value=
+	[[ $value =~ ^[1-9][0-9]*$ ]] && NORMAL_UE_COUNT=$value
+	rebuild_normal_rows
+}
+
+# 공격과 등급이 정하는 실제 대수. UE 컨텍스트 고갈의 high 는 공격 단말이 늘어 같은 끝점 상한을
+# 나눠 쓰므로 정상 단말이 줄어든다. 그 수를 묶는 자리(tools/ctl.sh)가 상수로 들고 있으므로
+# 그 파일에서 읽어 한 곳만 본다. 못 읽으면 프로필 기본값을 그대로 쓴다.
+normal_ue_count_for() {
+	local attack=$1 severity=$2 key value
+	case $attack in
+	rrc-storm)
+		key=UE_CONTEXT_NORMAL_COUNT
+		[ "$severity" = high ] && key=UE_CONTEXT_NORMAL_COUNT_HIGH
+		value=$(sed -n "s/^$key=\\([1-9][0-9]*\\)$/\\1/p" "$ROOT/tools/ctl.sh" | tail -1)
+		[[ $value =~ ^[1-9][0-9]*$ ]] && { printf '%s\n' "$value"; return 0; } ;;
+	esac
+	printf '%s\n' "$NORMAL_UE_COUNT"
+}
+rebuild_normal_rows
 
 draw_scene() {
-	local attack=$1 rule=$2 name=$3 r i
+	local attack=$1 name=$2 r i
 	GRID=() OUT=$'\033[H\033[2J'
 	for ((r = 0; r < STAGE_H; r++)); do GRID[$r]=$BLANK_LINE; done
-	put 0 2 "▶ $rule  $name" "$BOLD$RED_HIGHLIGHT"
+	put 0 2 "▶ $name" "$BOLD$RED_HIGHLIGHT"
 	put 1 2 "동작 설명 모션" "$DIM"
 	put 1 70 "${SCENE_HINT:-아무 키나 누르면 건너뜀}" "$DIM"
 	# 공격 UE
@@ -346,13 +479,13 @@ draw_scene() {
 		put 1 2 "USRP ↔ gNB · 차폐 RF 모션" "$YELLOW"
 		put 9 2 "TX" "$RED_HIGHLIGHT"
 		put 10 2 "RX" "$CYAN"
-		put 11 2 "정상 UE 5대 (같은 셀)" "$CYAN"
+		put 11 2 "정상 UE ${NORMAL_UE_COUNT}대 (같은 셀)" "$CYAN"
 	else
 		put 9 2 "UE ↔ ZMQ broker ↔ gNB" "$DIM"
-		put 10 2 "정상 UE 5대 (같은 셀)" "$CYAN"
+		put 10 2 "정상 UE ${NORMAL_UE_COUNT}대 (같은 셀)" "$CYAN"
 	fi
-	# 정상 UE 5대. 연결선은 철탑 아래까지 이어짐
-	for i in 0 1 2 3 4; do
+	# 정상 UE. 연결선은 철탑 아래까지 이어짐
+	for ((i = 0; i < NORMAL_UE_COUNT; i++)); do
 		put "${NORMAL_ROW[$i]}" 2 "[UE$((i + 1))●]" "$CYAN"
 		put "${NORMAL_ROW[$i]}" 10 "· · · · · · · · · · · · · · · · · · · · · · · · · · ·" "$DIM"
 	done
@@ -427,7 +560,7 @@ frame_auth_timeout() {
 frame_blind_dos() {
 	local t=$1 i
 	put 17 79 "UE 슬롯" "$DIM"
-	for i in 0 1 2 3 4; do
+	for ((i = 0; i < NORMAL_UE_COUNT; i++)); do
 		if [ "$i" = 2 ] && [ "$t" -ge 14 ]; then
 			put 18 $((79 + i * 4)) "[G]" "$RED_HIGHLIGHT$REV"
 		else
@@ -499,6 +632,21 @@ frame_l3_06() {
 	fi
 }
 
+frame_uplink_identifier_exposure() {
+	local t=$1 k x
+	# RRC 의 ng-5G-S-TMSI-Part1 과 등록 요청의 5G-TMSI 에 망이 모르는 값이 올라가고,
+	# AMF 는 그 값으로 단말을 찾지 못해 SUCI 를 다시 요구함
+	fly 4 $((t % 9)) "RRC ng-5G-S-TMSI-Part1▸" "$RED_BRIGHT" 6 || true
+	fly 6 $(((t + 4) % 9)) "Reg req 5G-TMSI▸" "$RED_HIGHLIGHT$BOLD" 6 || true
+	for k in 0 1; do
+		x=$((LANE_END - 18 - ((t * 5 + k * 24) % 58)))
+		[ "$x" -ge 10 ] && put $((7 + k)) "$x" "◂Identity Request" "$YELLOW"
+	done
+	put 16 79 "망이 모르는 식별자" "$RED_BRIGHT"
+	put 17 79 "AMF 가 SUCI 요구" "$YELLOW$BOLD"
+	[ $((t % 2)) = 0 ] && put 18 84 ":·:" "$YELLOW" || put 18 84 "·:·" "$YELLOW"
+}
+
 # campaign 이면 맨 아래에 공격 전 30초·후 90초 유지 단계를 보여 줌 (시간은 압축)
 phase_bar() {
 	local t=$1 campaign=$2 pre="" mid="" post=""
@@ -511,7 +659,7 @@ phase_bar() {
 		put 21 36 "정상 유지 90초" "$CYAN$post"
 		put 21 51 "× 7종 × 3세트" "$DIM"
 	else
-		put 21 2 "control 다음 공격 phase · 정상 UE 5대 유지" "$DIM"
+		put 21 2 "control 다음 공격 phase, 정상 UE ${NORMAL_UE_COUNT}대 유지" "$DIM"
 	fi
 }
 
@@ -519,13 +667,13 @@ phase_bar() {
 render_frame() {
 	local attack=$1 t=$2 campaign=$3 idx i fn
 	for i in "${!A_ID[@]}"; do [ "${A_ID[$i]}" = "$attack" ] && idx=$i; done
-	draw_scene "$attack" "${A_RULE[$idx]}" "${A_NAME[$idx]}"
+	draw_scene "$attack" "${A_NAME[$idx]}"
 	# campaign 은 공격 phase 에서만 신호를 날림
 	if [ "$campaign" = 1 ] && { [ "$t" -lt 6 ] || [ "$t" -ge 20 ]; }; then
 		if [ "$t" -lt 6 ]; then
-			for i in 0 1 2 3 4; do ue_state "$i" "연결됨" "$CYAN"; done
+			for ((i = 0; i < NORMAL_UE_COUNT; i++)); do ue_state "$i" "연결됨" "$CYAN"; done
 		else
-			for i in 0 1 2 3 4; do ue_state "$i" "상태 봉인" "$CYAN"; done
+			for ((i = 0; i < NORMAL_UE_COUNT; i++)); do ue_state "$i" "상태 봉인" "$CYAN"; done
 		fi
 	else
 		fn=frame_$(echo "$attack" | tr '-' '_')
@@ -577,7 +725,7 @@ dump_frames() {
 						if [ "$transport" = usrp ]; then
 							printf -- '── USRP ↔ gNB 모션 · frame %d/%d ──\n' "$((t + 1))" "$FRAMES"
 						elif [ "$campaign" = 1 ]; then
-							printf -- '── campaign l3-live · frame %d/%d ──\n' "$((t + 1))" "$FRAMES"
+							printf -- '── campaign final-live · frame %d/%d ──\n' "$((t + 1))" "$FRAMES"
 						else
 							printf -- '── same-cell run · frame %d/%d ──\n' "$((t + 1))" "$FRAMES"
 						fi
@@ -701,7 +849,7 @@ run_live() {
 	local dir rc=0 render_pid
 	dir=$(mktemp -d "${TMPDIR:-/tmp}/run-live.XXXXXX") || return 2
 	mkfifo "$dir/log" || { rm -rf "$dir"; return 2; }
-	# Ctrl-C 는 ctl.sh 가 받아 정리함. 여기서는 표시만 해 두고 정리 로그를 끝까지 보여 준 뒤 나감
+	# Ctrl-C 는 표시만 해 두고 정리 로그를 끝까지 보여 준 뒤, clear_stale_runtime 으로 남은 것을 지움
 	LIVE_INT=0
 	trap 'LIVE_INT=1' INT TERM
 	STTY_SAVED=$(stty -g 2>/dev/null)
@@ -718,7 +866,7 @@ run_live() {
 	restore_terminal
 	rm -rf "$dir"
 	trap 'restore_terminal; echo; exit 130' INT TERM
-	[ "$LIVE_INT" = 1 ] && { echo; exit 130; }
+	[ "$LIVE_INT" = 1 ] && { clear_stale_runtime; echo; exit 130; }
 	return "$rc"
 }
 
@@ -727,37 +875,77 @@ automatic_id() { printf '%s-%s-%04x' "$1" "$(date -u +%Y%m%dT%H%M%SZ)" "$RANDOM"
 
 # 공격 하나에 대한 작업 메뉴
 action_menu() {
-	local profile=$1 idx=$2 attack mode label run_id campaign_id
+	local profile=$1 idx=$2 attack mode label run_id campaign_id run_count saved_count
+	local -a du_args
 	attack=${A_ID[$idx]} mode=${A_MODE[$idx]}
-	label="${A_RULE[$idx]} ${A_NAME[$idx]}"
+	label="${A_NAME[$idx]}"
+	# 공격 실행은 DU 에서만 돈다. 탐지 결과는 CU 에서 따로 돌고 있는 계측기와 탐지 엔진이 낸다.
+	# blind-dos 도 같다. 피해 단말의 48비트 5G-S-TMSI 는 CU 의 AMF 로그가 아니라 단말 로그에서
+	# 읽으므로(reproducers/blind-dos/bin/blind-p5-hook 의 CU_EVIDENCE 설명) CU 에 붙을 이유가 없다.
+	du_args=(--du-only)
 	while true; do
 		CRUMB="DU 설정 $profile › $label (${A_LEVEL[$idx]})"
-		DETAILS=(
-			"./tools/ctl.sh same-cell doctor --profile $profile"
-			"./tools/ctl.sh same-cell run $attack --profile $profile --mode control"
-			"./tools/ctl.sh same-cell run $attack --profile $profile --mode $mode --enable"
-			"./tools/ctl.sh same-cell campaign l3-live --profile $profile --sets 3 --count 5 --enable  (L3 7종 전체)"
-		)
-		choose "작업 선택" \
-			"same-cell doctor     정상 UE 5대·L3 7종 실행 준비 점검" \
-			"same-cell run        control (정상 대조 실행)" \
-			"same-cell run        $mode (공격 phase 실행)" \
-			"same-cell campaign   l3-live 7종 × control→active 3세트" || return 0
+		# 등급이 둘인 공격은 실행 줄을 둘로 나눈다. UE 컨텍스트 고갈은 공격 단말 수가 등급을 가르고,
+		#	Blind DoS 는 피해 단말의 해제가 와이어에 보이는지가 등급을 가른다
+		severities=(medium)
+		case $attack in
+			rrc-storm|blind-dos) severities=(medium high) ;;
+		esac
+		items=() actions=()
+		DETAILS=("./tools/ctl.sh same-cell doctor --profile $profile ${du_args[*]}")
+		items=("same-cell doctor     정상 UE ${NORMAL_UE_COUNT}대 same-cell 실행 준비 점검")
+		actions=(doctor)
+		for severity in "${severities[@]}"; do
+			run_count=$(normal_ue_count_for "$attack" "$severity")
+			if (( ${#severities[@]} > 1 )); then
+				DETAILS+=("./tools/ctl.sh same-cell run $attack --profile $profile --mode $mode --severity $severity --enable ${du_args[*]}")
+				items+=("same-cell run        $mode (공격 phase 실행 · $severity · 정상 UE ${run_count}대)")
+			else
+				DETAILS+=("./tools/ctl.sh same-cell run $attack --profile $profile --mode $mode --enable ${du_args[*]}")
+				items+=("same-cell run        $mode (공격 phase 실행 · 정상 UE ${run_count}대)")
+			fi
+			actions+=("run:$severity")
+		done
+		DETAILS+=("./tools/ctl.sh same-cell campaign final-live --profile $profile --sets 3 --enable  (단말 패치 7종)")
+		items+=("same-cell campaign   final-live 단말 패치 7종 × control→active 3세트")
+		actions+=(final-live)
+		DETAILS+=("./tools/ctl.sh same-cell campaign eval-live --profile $profile --sets 3 --enable  (최종 평가 7종)")
+		items+=("same-cell campaign   eval-live 최종 평가 7종 (단말 성능 정보 탈취 대신 상향 IMSI 노출)")
+		actions+=(eval-live)
+		choose "작업 선택" "${items[@]}" || return 0
 		DETAILS=()
-		case "$CHOICE" in
-		0) run_ctl "$profile" same-cell doctor --profile "$profile" ;;
-		1)
-			run_id=$(automatic_id "sc-$attack-control")
-			run_ctl "$profile" same-cell run "$attack" --profile "$profile" --mode control --run-id "$run_id" ;;
-		2)
-			run_id=$(automatic_id "sc-$attack-$mode")
+		case "${actions[$CHOICE]}" in
+		doctor) run_ctl "$profile" same-cell doctor --profile "$profile" ${du_args[@]+"${du_args[@]}"} ;;
+		run:*)
+			clear_stale_runtime
+			severity=${actions[$CHOICE]#run:}
 			LIVE_ATTACK=$attack LIVE_CAMPAIGN=0
-			run_ctl "$profile" same-cell run "$attack" --profile "$profile" --mode "$mode" --run-id "$run_id" --enable
-			LIVE_ATTACK="" ;;
-		3)
+			saved_count=$NORMAL_UE_COUNT
+			NORMAL_UE_COUNT=$(normal_ue_count_for "$attack" "$severity")
+			rebuild_normal_rows
+			if (( ${#severities[@]} > 1 )); then
+				run_id=$(automatic_id "sc-$attack-$mode-$severity")
+				run_ctl "$profile" same-cell run "$attack" --profile "$profile" --mode "$mode" --run-id "$run_id" --severity "$severity" --enable ${du_args[@]+"${du_args[@]}"}
+			else
+				run_id=$(automatic_id "sc-$attack-$mode")
+				run_ctl "$profile" same-cell run "$attack" --profile "$profile" --mode "$mode" --run-id "$run_id" --enable ${du_args[@]+"${du_args[@]}"}
+			fi
+			clear_stale_runtime
+			LIVE_ATTACK=""
+			NORMAL_UE_COUNT=$saved_count
+			rebuild_normal_rows ;;
+		final-live)
+			clear_stale_runtime
 			campaign_id=$(automatic_id l3)
 			LIVE_ATTACK=$attack LIVE_CAMPAIGN=1
-			run_ctl "$profile" same-cell campaign l3-live --profile "$profile" --campaign-id "$campaign_id" --sets 3 --count 5 --enable
+			run_ctl "$profile" same-cell campaign final-live --profile "$profile" --campaign-id "$campaign_id" --sets 3 --enable
+			LIVE_ATTACK="" ;;
+		eval-live)
+			clear_stale_runtime
+			# CAMPAIGN_ID 가 24자를 넘지 않게 접두사는 2자로 둠
+			campaign_id=$(automatic_id ev)
+			LIVE_ATTACK=$attack LIVE_CAMPAIGN=1
+			run_ctl "$profile" same-cell campaign eval-live --profile "$profile" --campaign-id "$campaign_id" --sets 3 --enable
 			LIVE_ATTACK="" ;;
 		esac
 	done
@@ -771,10 +959,10 @@ attack_menu() {
 		[ "$TRANSPORT" = usrp ] || CRUMB="$CRUMB › DU 설정 $profile"
 		items=() DETAILS=()
 		for i in "${!A_ID[@]}"; do
-			items+=("$(printf '%-8s %-24s %s' "${A_RULE[$i]}" "${A_ID[$i]}" "$(short_desc "${A_ID[$i]}")")")
+			items+=("$(pad_display "${A_NAME[$i]}" 22)$(short_desc "${A_ID[$i]}")")
 			DETAILS+=("${A_NAME[$i]} · ${A_LEVEL[$i]} · active=${A_MODE[$i]}")
 		done
-		local title="공격 선택 (L3 7종, 정상 UE 5대와 같은 셀)"
+		local title="공격 선택 (7종, 정상 UE ${NORMAL_UE_COUNT}대와 같은 셀)"
 		[ "$TRANSPORT" = zmq ] || title="USRP ↔ gNB 공격 모션 선택 (OTA 실행 adapter 준비 중)"
 		choose "$title" "${items[@]}" || { DETAILS=(); return 0; }
 		DETAILS=()
@@ -797,7 +985,7 @@ main_menu() {
 	local profile
 	while true; do
 		CRUMB=""
-		DETAILS=("이 DU의 설정을 자동으로 읽어 정상 UE 5대와 실행" "USRP와 gNB 사이의 공격 동작 모션 · OTA 실행 adapter 준비 중")
+		DETAILS=("이 DU의 설정을 자동으로 읽어 정상 UE ${NORMAL_UE_COUNT}대와 실행" "USRP와 gNB 사이의 공격 동작 모션 · OTA 실행 adapter 준비 중")
 		choose "환경 설정" \
 			"가상    (ZMQ, 송신 없음)" \
 			"실장비  (USRP ↔ gNB 모션)" || continue
@@ -807,6 +995,8 @@ main_menu() {
 			ENV_LABEL="가상(ZMQ)"; TRANSPORT=zmq
 			if profile=$(python3 "$ROOT/tools/reproctl.py" local-profile --backend p5); then
 				echo "  DU 설정 적용됨 ($profile)"
+				# 그 설정의 정상 UE 대수로 문구와 그림을 맞춘다
+				resolve_normal_ue_count "$profile"
 				attack_menu "$profile"
 			else
 				pause

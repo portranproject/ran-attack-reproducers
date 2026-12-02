@@ -6,6 +6,10 @@ UE_CFG=/root/oai_nrue.conf
 UECAP=/root/OAI-nas-desync-w38/targets/PROJECTS/GENERIC-NR-5GC/CONF/uecap_ports1.xml
 DU_CTL=/root/workspace/ctl.sh
 
+# 탐지 판정을 어디서 얻는가. 기본은 CU 에 접속하지 않는 방식임
+#	external  CU 에서 이미 돌고 있는 계측기와 탐지 엔진이 판정을 냄. 이 러너는 CU 에 접속하지 않음
+#	cu-remote  이 러너가 CU 에 접속해 계측기와 탐지 엔진을 띄움. 아래 CU_HOST 와 SSH_KEY 가 필요함
+CU_EVIDENCE=external
 CU_HOST=ubuntu@172.31.5.10
 SSH_KEY=/root/auth-timeout-secrets/portran-key.pem
 KNOWN_HOSTS=/root/auth-timeout-secrets/known_hosts

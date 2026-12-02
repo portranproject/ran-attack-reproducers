@@ -124,36 +124,47 @@ class RunUITest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("backend가 선택한 환경과 다릅니다", result.stderr)
 
-    def test_control_uses_local_paths_without_profile_selection_or_enable(self):
+    def test_menu_offers_the_attack_phase_only(self):
+        # 공격 한 판이 정상 단말 6대와 한 타임라인으로 돌므로 별도 대조 실행 항목을 두지 않음.
+        #	ctl.sh 는 --mode control 을 그대로 받으므로 봉인 증거를 다시 만들 때 쓸 수 있음
         self.write_profile("du")
         result = self.ui("1\n3\n2\n\nq\n", "--dry-run", "--no-anim")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("same-cell run blind-dos --profile du --mode control", result.stdout)
-        self.assertIn("정상 대조", result.stdout)
-        self.assertNotIn("profile 선택", result.stdout)
+        self.assertIn("same-cell run blind-dos --profile du --mode attack", result.stdout)
+        self.assertNotIn("정상 대조", result.stdout)
+        self.assertNotIn("--mode control", result.stdout)
         self.assertIn("normal\\ ue.conf", result.stdout)
         self.assertIn("끝남 (종료 코드 0)", result.stdout)
         command = next(line for line in result.stdout.splitlines() if "실행:" in line)
-        self.assertNotIn("--enable", command)
-        self.assertIn("--dry-run", command)
-        self.assertRegex(command, r"--run-id sc-blind-dos-control-\d{8}T\d{6}Z-[0-9a-f]{4}")
+        self.assertIn("--enable", command)
+        self.assertRegex(command, r"--run-id sc-blind-dos-attack-medium-\d{8}T\d{6}Z-[0-9a-f]{4}")
+        self.assertIn("--severity medium", command)
+        self.assertIn("(공격 phase 실행 · high)", result.stdout)
         self.assertNotIn("RUN_ID [", result.stdout)
+        self.assertIn("--mode control", (ROOT / "tools" / "ctl.sh").read_text())
 
-    def test_active_menu_delegates_all_seven_modes(self):
+    def test_active_menu_delegates_every_mode(self):
         self.write_profile("local")
         attacks = [
             ("rrc-storm", "attack"), ("auth-timeout", "attack"),
             ("blind-dos", "attack"), ("uplink-credential-flood", "attack"),
             ("downlink-imsi", "emulation"), ("ue-capability", "emulation"),
-            ("l3-06", "emulation"),
+            ("uplink-identifier-exposure", "emulation"),
         ]
         for index, (attack, mode) in enumerate(attacks, 1):
             with self.subTest(attack=attack):
                 result = self.ui(
-                    f"1\n{index}\n3\n\nq\n", "--dry-run")
+                    f"1\n{index}\n2\n\nq\n", "--dry-run")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"same-cell run {attack} --profile local --mode {mode}", result.stdout)
-                self.assertRegex(result.stdout, rf"--run-id sc-{attack}-{mode}-\d{{8}}T\d{{6}}Z-[0-9a-f]{{4}} --enable --dry-run")
+                # 일곱 모듈 모두 DU 에서만 돌므로 --du-only 가 붙는다. blind-dos 도 같다 -
+                # 표적 5G-S-TMSI 는 단말 로그에서 읽어 CU 에 붙을 이유가 없다.
+                tail = "--enable --du-only --dry-run"
+                stamp = ""
+                if attack in ("rrc-storm", "blind-dos"):
+                    stamp = "medium-"
+                    tail = f"--severity medium {tail}"
+                self.assertRegex(result.stdout, rf"--run-id sc-{attack}-{mode}-{stamp}\d{{8}}T\d{{6}}Z-[0-9a-f]{{4}} {tail}")
                 self.assertNotIn("ENABLE 입력", result.stdout)
                 self.assertNotIn("RUN_ID [", result.stdout)
                 self.assertIn("끝남 (종료 코드 0)", result.stdout)
@@ -170,10 +181,16 @@ class RunUITest(unittest.TestCase):
         self.write_profile("du")
         result = self.ui("1\n1\n4\n\nq\n", "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("same-cell campaign l3-live --profile du --campaign-id l3-", result.stdout)
-        self.assertIn("--sets 3 --count 5 --enable --dry-run", result.stdout)
+        self.assertIn("same-cell campaign final-live --profile du --campaign-id l3-", result.stdout)
+        # --count 는 주지 않는다. ctl.sh 가 프로필 conf 의 대수로 묶으므로 UI 가 숫자를 적으면
+        # 대수를 바꾼 환경에서 그 명령이 거부된다
+        self.assertIn("--sets 3 --enable --dry-run", result.stdout)
         self.assertIn("끝남 (종료 코드 0)", result.stdout)
         command = shlex.split(next(line for line in result.stdout.splitlines() if "실행:" in line))
+        # UI 는 --count 를 주지 않는다. ctl.sh 가 프로필 conf 의 대수로 묶으므로 UI 가 숫자를
+        # 적으면 대수를 바꾼 환경에서 그 명령이 거부된다. ctl.sh 자신의 건조 실행 출력에는
+        # 묶은 값이 찍히므로 단정은 UI 가 만든 명령 줄에만 건다
+        self.assertNotIn("--count", command)
         self.assertLessEqual(len(command[command.index("--campaign-id") + 1]), 24)
         self.assertNotIn("ENABLE 입력", result.stdout)
         self.assertNotIn("CAMPAIGN_ID [", result.stdout)
@@ -182,7 +199,7 @@ class RunUITest(unittest.TestCase):
         self.write_profile("du")
         result = self.ui("1\n3\n2\n\n2\n\nq\n", "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
-        ids = re.findall(r"--run-id (sc-blind-dos-control-\S+)", result.stdout)
+        ids = re.findall(r"--run-id (sc-blind-dos-attack-\S+)", result.stdout)
         self.assertEqual(len(ids), 2)
         self.assertEqual(len(set(ids)), 2)
 
@@ -218,7 +235,8 @@ class RunUITest(unittest.TestCase):
         directory = self.directory / "frames"
         result = self.ui("", "--frames", str(directory))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(list(directory.glob("frames-*.txt"))), 14)
+        # Two transports times the eight same-cell attacks, AN-02 included.
+        self.assertEqual(len(list(directory.glob("frames-*.txt"))), 2 * 7)
         for path in directory.glob("frames-usrp-*.txt"):
             with self.subTest(file=path.name):
                 content = path.read_text(encoding="utf-8")

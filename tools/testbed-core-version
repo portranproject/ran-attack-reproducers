@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# 코어의 Open5GS 판을 바꿔 다시 빌드하고 컨테이너를 교체한다.
+#   CU 인스턴스에서 돌림. blind-dos 의 등급은 피해 단말의 NG 컨텍스트가 실제로 해제되는지로
+#   갈리는데, Open5GS 는 v2.7.1 부터 같은 신원의 재등록에서 옛 컨텍스트를 붙들어 두므로
+#   그 판에서는 그 등급이 서지 않음. 그래서 기본값은 붙들기 전 판 중 가장 새 것인 v2.7.0 임.
+#   실패 시 종료 코드 2. 컨테이너를 교체하면 코어 안의 mongo 가 비므로 가입자를 다시 넣음.
+set -euo pipefail
+umask 077
+
+REPO_ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+CONF=${TESTBED_CONF:-$REPO_ROOT/conf/testbed.conf}
+VERSION=${1:-v2.7.0}
+COMPOSE=${OCUDU_COMPOSE:-/root/OCUDU/docker/docker-compose.yml}
+fail() { echo "testbed-core-version: $*" >&2; exit 2; }
+
+[[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "판 이름 꼴이 아닙니다: $VERSION"
+[[ -f $CONF && ! -L $CONF ]] || fail "단일 설정이 일반 파일이 아닙니다: $CONF"
+# shellcheck source=/dev/null
+. "$CONF"
+CORE_CONTAINER=${CORE_CONTAINER:-open5gs_5gc}
+command -v docker >/dev/null || fail "docker 가 필요합니다"
+[[ -f $COMPOSE ]] || fail "compose 파일이 없습니다: $COMPOSE"
+
+current=$(grep -oE 'OPEN5GS_VERSION: "v[0-9.]+"' "$COMPOSE" | head -1 | grep -oE 'v[0-9.]+') \
+	|| fail "compose 에 OPEN5GS_VERSION 줄이 없습니다"
+echo "지금 판 $current, 바꿀 판 $VERSION"
+if [[ $current == "$VERSION" ]]; then
+	echo "판이 이미 $VERSION 입니다. 빌드만 확인합니다"
+else
+	backup=$COMPOSE.$current.$(date -u +%Y%m%dT%H%M%SZ)
+	cp "$COMPOSE" "$backup"
+	echo "되돌릴 사본 $backup"
+	sed -i "s/OPEN5GS_VERSION: \"$current\"/OPEN5GS_VERSION: \"$VERSION\"/" "$COMPOSE"
+	after=$(grep -c "OPEN5GS_VERSION: \"$VERSION\"" "$COMPOSE")
+	(( after == 1 )) || fail "치환이 1곳이 아닙니다($after 곳). 사본으로 되돌리십시오: $backup"
+fi
+
+# 이 호스트는 메모리가 7 GB 이고 CU 소프트웨어가 2.6 GB 를 쓴다. 코어 빌드를 여러 작업으로
+#	돌리면 OOM 킬러가 다른 프로세스를 끝내므로 한 작업으로 돌리고 가용 메모리를 관문으로 둠
+avail_mb=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
+(( avail_mb >= 600 )) || fail "가용 메모리 ${avail_mb}MB. 600MB 이상에서 빌드하십시오"
+echo "가용 메모리 ${avail_mb}MB 에서 한 작업으로 빌드합니다"
+( cd "$(dirname "$COMPOSE")" && docker compose build --build-arg NUM_JOBS=1 5gc ) \
+	|| fail "빌드 실패"
+
+echo "컨테이너 교체"
+( cd "$(dirname "$COMPOSE")" && docker compose up -d --no-deps --force-recreate 5gc ) \
+	|| fail "컨테이너 교체 실패"
+for _ in $(seq 1 60); do
+	state=$(docker inspect -f '{{.State.Health.Status}}{{.State.Status}}' "$CORE_CONTAINER" 2>/dev/null || true)
+	[[ $state == healthy* || $state == *running ]] && break
+	sleep 5
+done
+echo "컨테이너 상태 $(docker inspect -f '{{.State.Status}}' "$CORE_CONTAINER" 2>/dev/null)"
+built=$(docker exec "$CORE_CONTAINER" cat /open5gs/open5gsversion 2>/dev/null || echo 알수없음)
+echo "컨테이너 안의 판 $built"
+
+# 교체로 코어 안의 mongo 가 비었으므로 가입자를 다시 넣는다
+APPLY=$(dirname "$(readlink -f "$0")")/testbed-core-apply
+if [[ -x $APPLY ]]; then
+	echo "가입자 다시 등록"
+	"$APPLY"
+else
+	echo "가입자 등록 도구가 없습니다. $APPLY 를 따로 돌리십시오" >&2
+fi

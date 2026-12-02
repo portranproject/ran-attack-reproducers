@@ -22,7 +22,9 @@ runner는 Linux GNU 명령을 사용하며 아래 패키지를 자동 설치하�
 - Bash, Python 3.10 이상, Git, GNU coreutils, `flock`, `setsid`, `pgrep`, `jq`, `timeout`, `sha256sum`
 - OpenSSH client와 고정 `known_hosts`
 - OAI 빌드 의존성 및 기준 OAI 저장소(`OAI_BASE`)
-- OCUDU 26.10 CU/DU와 Open5GS
+- OCUDU 26.10 CU/DU와 Open5GS. 코어 판은 `v2.7.0` 을 씀 - `v2.7.1` 이상은 같은 신원의 재등록에서
+  옛 NG 컨텍스트를 즉시 해제하지 않아 `blind-dos` 의 high 등급이 서지 않는다
+  (까닭과 판 교체 절차: [테스트베드 설정 파일](docs/TESTBED-CONFIG-FILES.md) 6절)
 - ZMQ 환경: GNU Radio와 ZeroMQ
 - 패킷 도구: CU `tcpdump`·`tshark`, DU `tshark`
 - 고정 production 컴포넌트(`integration.lock.json`):
@@ -40,6 +42,11 @@ runner는 Linux GNU 명령을 사용하며 아래 패키지를 자동 설치하�
    - 추가 경로 키: `OAI_BASE`, `RRC_OAI`, `BLIND_OAI`, `UPLINK_OAI`, `AUTH_TIMEOUT_OAI`, `DOWNLINK_IMSI_OAI`, `UE_CAPABILITY_OAI`, `NAS_DESYNC_OAI`
 5. `./tools/ctl.sh normal-ue setup --profile <name>`과 `./tools/ctl.sh normal-ue build --profile <name>`으로 정상 UE 5대 설정·빌드를 준비한다.
 6. `./tools/ctl.sh setup all --profile <name>` → `./tools/ctl.sh doctor --profile <name>` → `./tools/ctl.sh same-cell doctor --profile <name>`을 통과한 뒤 [E2E 실행 가이드](docs/E2E-EXECUTION-GUIDE.md) 순서로 `control → active`를 검증한다.
+
+7. CU 쪽에서 코어를 맞춘다. 판을 `v2.7.0` 으로 두고(위 선행조건) 가입자를 등록한다 -
+   `conf/testbed.conf` 와 `tools/testbed-render` 와 `tools/testbed-core-apply` 세 파일을 CU 에 두고
+   `sudo ./tools/testbed-core-apply` 한 번. 절차와 함정은
+   [테스트베드 설정 파일](docs/TESTBED-CONFIG-FILES.md) 3.1절과 6절에 있다.
 
 준비가 끝나면 DU에서 `./run.sh`를 실행한다. `RAN_REPRO_PROFILE_ID`에 설정 이름을 지정하거나 `profiles/du.json`을 준비하면 매번 프로필을 선택하지 않아도 된다. 둘 다 없으면 준비 완료된 ZMQ 설정이 하나일 때 자동 적용한다. 자세한 선택 순서는 [사용자 화면](docs/CONTROL-GUIDE.md#사용자-화면)을 따른다.
 

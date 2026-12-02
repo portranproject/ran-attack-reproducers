@@ -4,7 +4,9 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import os
 import unittest
+from unittest import mock
 
 
 ANALYSIS = Path(__file__).resolve().parents[1] / "analysis"
@@ -345,3 +347,50 @@ class EvidenceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExternalVerdictShapeTests(unittest.TestCase):
+    """external 모드에서 망 쪽 두 칸의 모양을 고정한다.
+
+    왜: blind-run 이 그 칸을 빼고 run_stop.json 에 넣었고, 봉인 단계가 그 판정을 다시
+    읽을 때 KeyError 로 끝났다(실측 2026-11-29: 판정은 passed 인데 runner 가 20 을 돌려줌).
+    한쪽은 칸을 빼고 다른 쪽은 "있고 null" 을 요구해서 생긴 어긋남이다.
+    """
+
+    def _verdict(self, **overrides):
+        labels = export_labels
+        value = {
+            "schema_version": labels.VERDICT_SCHEMA,
+            "run_id": "r1",
+            "mode": "attack",
+            "crash_count": 0,
+            "forced_kill_count": 0,
+        }
+        for field in labels.VERDICT_BOOLS:
+            value[field] = None if field in labels.NETWORK_SIDE_BOOLS else True
+        value.update(overrides)
+        return labels, value
+
+    def test_accepts_network_side_nulls_and_keeps_the_keys(self):
+        labels, value = self._verdict()
+        with mock.patch.dict(os.environ, {"CU_EVIDENCE": "external"}):
+            out = labels.normalize_verdict(value, "r1", "attack")
+        for field in labels.NETWORK_SIDE_BOOLS:
+            self.assertIn(field, out)
+            self.assertIsNone(out[field])
+
+    def test_rejects_omitted_network_side_keys_with_a_message(self):
+        labels, value = self._verdict()
+        for field in labels.NETWORK_SIDE_BOOLS:
+            del value[field]
+        with mock.patch.dict(os.environ, {"CU_EVIDENCE": "external"}):
+            with self.assertRaises(ValueError) as caught:
+                labels.normalize_verdict(value, "r1", "attack")
+        self.assertIn("omitted", str(caught.exception))
+        self.assertIn(labels.NETWORK_SIDE_BOOLS[0], str(caught.exception))
+
+    def test_rejects_non_null_network_side_in_external_mode(self):
+        labels, value = self._verdict(exact_join=True)
+        with mock.patch.dict(os.environ, {"CU_EVIDENCE": "external"}):
+            with self.assertRaises(ValueError):
+                labels.normalize_verdict(value, "r1", "attack")

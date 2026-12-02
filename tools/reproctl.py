@@ -781,14 +781,20 @@ def command_coverage(as_json: bool) -> None:
             print(f"{rule:<12} {item['p5']:<15} {item['ota']:<15} {item['reproduction_level']:<30} {item['scenario_id']}")
 
 
-def command_doctor(profile_name: str) -> None:
+def command_doctor(profile_name: str, du_only: bool = False) -> None:
     head = check_qualified_checkout()
     manifest_count = len(manifests())
     profile_path_value, profile = load_profile(profile_name)
-    check_private_credentials(profile)
+    if not du_only:
+        check_private_credentials(profile)
     print(f"OK reproducer checkout: {head}")
     print(f"OK manifest: {manifest_count}개")
     print(f"OK profile: {profile_path_value}")
+    if du_only:
+        # DU 단독 모드. CU 에 접속하지 않으므로 CU 쪽 구성 요소는 점검하지 않음.
+        # 통과가 아니라 미측정임. 읽는 쪽이 통과로 읽지 않도록 건너뛴 사실을 찍는다.
+        print("SKIP CU 점검(DU 단독 모드): detector, telemetry, live E2E 는 미측정")
+        return
     if profile["backend"] == "p5":
         live = live_e2e_settings(profile)
         verified = p5_remote_components(profile)
@@ -834,6 +840,28 @@ def command_local_profile(backend: str) -> None:
     print(path.resolve() if "/" in selected or not PROFILE_DIR.is_absolute() else selected)
 
 
+def normal_ue_default_count(profile: dict) -> int | None:
+    """이 환경의 정상 단말 대수를 프로필 conf 에서 읽는다.
+
+    왜: 화면 문구와 그림이 대수를 직접 적으면 설정을 바꿀 때 반드시 어긋난다(실측: 6대 실행의
+    자격 기록이 5대로 적혀 있었다). 묶는 자리는 ctl.sh 지만 그것은 저장소 전체를 해시하므로
+    화면 그리기에서 부르기엔 무겁다. 그래서 같은 conf 를 여기서 한 줄 읽어 env 로 내보낸다.
+    읽을 수 없으면 None - 호출하는 쪽이 자기 기본값으로 그린다.
+    """
+    conf = profile["environment"].get("NORMAL_UE_CONF")
+    if not conf:
+        return None
+    path = Path(conf)
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    found = re.findall(r"^NORMAL_UE_DEFAULT_COUNT=([1-9][0-9]*)$", text, re.M)
+    return int(found[-1]) if found else None
+
+
 def command_env(profile_name: str) -> None:
     _, profile = load_profile(profile_name)
     for key, value in sorted(profile["environment"].items()):
@@ -841,6 +869,9 @@ def command_env(profile_name: str) -> None:
     print(f"RAN_REPRO_BACKEND={profile['backend']}")
     print(f"RAN_REPRO_PROFILE_ID={profile['id']}")
     print(f"RAN_REPRO_RUN_ROOT={profile['run_root']}")
+    count = normal_ue_default_count(profile)
+    if count is not None:
+        print(f"NORMAL_UE_DEFAULT_COUNT={count}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -858,6 +889,7 @@ def main(argv: list[str] | None = None) -> int:
     seal_run.add_argument("run_id")
     doctor = sub.add_parser("doctor")
     doctor.add_argument("--profile", required=True)
+    doctor.add_argument("--du-only", action="store_true")
     env = sub.add_parser("env")
     env.add_argument("--profile", required=True)
     run = sub.add_parser("signal-run")
@@ -892,7 +924,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "seal":
             command_seal(args.run_dir, args.run_id)
         elif args.command == "doctor":
-            command_doctor(args.profile)
+            command_doctor(args.profile, args.du_only)
         elif args.command == "local-profile":
             command_local_profile(args.backend)
         elif args.command == "env":

@@ -40,7 +40,7 @@ OAI UE                       OCUDU DU/CU / Open5GS          TeleRAN → detector
 ./tools/ctl.sh run l3-06 emulation l3-06-emulation --profile p5 --enable
 ./tools/ctl.sh campaign l3-06 l3-06-matched --profile p5 --enable
 
-# 정상 UE 5대 same-cell E2E 실행 (p1)
+# 정상 UE 풀과 같은 셀에서 same-cell E2E 실행 (p1)
 ./tools/ctl.sh same-cell run l3-06 --profile p1 --mode control --run-id sc-l306-ctrl-1
 ./tools/ctl.sh same-cell run l3-06 --profile p1 --mode emulation --run-id sc-l306-emu-1 --enable
 ```

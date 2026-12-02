@@ -5,6 +5,10 @@ UECAP=/root/OAI-ue-capability-w38/targets/PROJECTS/GENERIC-NR-5GC/CONF/uecap_por
 DU_CTL=/root/workspace/ctl.sh
 DU_CFG=/root/OCUDU/configs/du.yaml
 
+# 탐지 판정을 어디서 얻는가. 기본은 CU 에 접속하지 않는 방식임
+#	du-local  F1-C 를 이 호스트에서 떠서 증거로 씀. DU 가 그 연관을 맺으므로 같은 패킷이 보임
+#	cu-remote  이 러너가 CU 에 접속해 계측기와 탐지 엔진을 띄움. 아래 CU_HOST 와 SSH_KEY 가 필요함
+CU_EVIDENCE=du-local
 CU_HOST=ubuntu@172.31.5.10
 CU_IP=172.31.5.10
 DU_IP=172.31.5.11

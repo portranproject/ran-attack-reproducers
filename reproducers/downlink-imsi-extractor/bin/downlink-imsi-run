@@ -60,7 +60,17 @@ for value in "$ATTACH_TIMEOUT_S" "$OBSERVE_TIMEOUT_S"; do [[ $value =~ ^[1-9][0-
 [[ $SAME_CELL_PRESTART == 0 || $SAME_CELL_ATTACK_READY_FILE == /* ]] || fail "prestart에는 절대 attack ready 경로가 필요합니다"
 [[ $SAME_CELL_PRESTART == 0 || $SAME_CELL_ATTACK_DONE_FILE == /* ]] || fail "prestart에는 절대 attack done 경로가 필요합니다"
 [[ $SAME_CELL_PRESTART == 0 || $SAME_CELL_RELEASE_FILE == /* ]] || fail "prestart에는 절대 release 경로가 필요합니다"
-for file in "$OAI_BIN" "$UE_CFG" "$UECAP" "$DU_CFG" "$SSH_KEY" "$ROOT/patch/downlink-imsi-ue-w38.patch"; do
+# N2 증거를 어디서 얻는가.
+#   cu-remote  CU 에 ssh 로 붙어 NGAP 을 뜬다. 종전 동작임
+#   external   이 저장소가 N2 를 보지 않는다. NGAP 은 CU 와 AMF 사이의 와이어라 DU 에 흐르지 않으므로
+#              DU 에서 뜰 수 없음. 그 시각은 CU 에서 따로 돌고 있는 계측기와 탐지 엔진이 냄
+# external 에서 이 저장소가 측정하는 것은 단말이 바꿔 보낸 사실과 서비스 영향, 프로세스 생존임
+CU_EVIDENCE=${CU_EVIDENCE:-cu-remote}
+[[ $CU_EVIDENCE == cu-remote || $CU_EVIDENCE == external ]] \
+  || fail "CU_EVIDENCE 는 cu-remote 또는 external 이어야 합니다: $CU_EVIDENCE"
+CU_EVIDENCE_FILES=()
+[[ $CU_EVIDENCE != cu-remote ]] || CU_EVIDENCE_FILES=("$SSH_KEY")
+for file in "$OAI_BIN" "$UE_CFG" "$UECAP" "$DU_CFG" "$ROOT/patch/downlink-imsi-ue-w38.patch" "${CU_EVIDENCE_FILES[@]}"; do
   [[ -f $file && ! -L $file ]] || fail "필수 일반 파일이 없습니다: $file"
 done
 [[ -x $OAI_BIN ]] || fail "OAI_BIN은 실행 가능해야 합니다"
@@ -96,9 +106,14 @@ print(hashlib.sha256(match.group(1).encode()).hexdigest())
 PY
 ) || fail "가입자 fingerprint를 만들지 못했습니다"
 GNB_SHA=$(sha256sum "$DU_CFG" | awk '{print $1}')
-CORE_SHA_LINE=$(cu "sha256sum '$CORE_CONFIG_REMOTE'") || fail "코어 설정 해시를 읽지 못했습니다"
-CORE_SHA=${CORE_SHA_LINE%% *}
-[[ $GNB_SHA =~ ^[0-9a-f]{64}$ && $CORE_SHA =~ ^[0-9a-f]{64}$ ]] || fail "기지국·코어 설정 해시가 잘못됐습니다"
+if [[ $CU_EVIDENCE == cu-remote ]]; then
+  CORE_SHA_LINE=$(cu "sha256sum '$CORE_CONFIG_REMOTE'") || fail "코어 설정 해시를 읽지 못했습니다"
+  CORE_SHA=${CORE_SHA_LINE%% *}
+  [[ $CORE_SHA =~ ^[0-9a-f]{64}$ ]] || fail "코어 설정 해시가 잘못됐습니다"
+else
+  CORE_SHA=
+fi
+[[ $GNB_SHA =~ ^[0-9a-f]{64}$ ]] || fail "기지국 설정 해시가 잘못됐습니다"
 
 UE_PID=
 DU_STARTED=0
@@ -116,10 +131,12 @@ stop_ue() {
 }
 stop_capture() {
   (( CAPTURE_STARTED == 1 )) || return 0
+  [[ $CU_EVIDENCE == cu-remote ]] || { CAPTURE_STARTED=0; return 0; }
   cu "kill -INT \$(cat '$REMOTE_PREFIX.tcpdump.pid') 2>/dev/null || true; sleep 1" >/dev/null || true
   CAPTURE_STARTED=0
 }
 start_capture() {
+  [[ $CU_EVIDENCE == cu-remote ]] || return 0
   cu "rm -f '$REMOTE_PREFIX.ngap.pcap' '$REMOTE_PREFIX.tcpdump.log' '$REMOTE_PREFIX.tcpdump.pid' '$REMOTE_PREFIX.start.utc' '$REMOTE_PREFIX.cu.offset'; date -u +%Y-%m-%dT%H:%M:%S.%NZ >'$REMOTE_PREFIX.start.utc'; stat -c %s '$CU_LOG' >'$REMOTE_PREFIX.cu.offset'; nohup tcpdump -i any -U -s 0 -w '$REMOTE_PREFIX.ngap.pcap' 'sctp port 38412' >'$REMOTE_PREFIX.tcpdump.log' 2>&1 </dev/null & echo \$! >'$REMOTE_PREFIX.tcpdump.pid'; sleep 1; kill -0 \$(cat '$REMOTE_PREFIX.tcpdump.pid')" \
     || fail "N2 capture를 시작하지 못했습니다"
   CAPTURE_STARTED=1
@@ -134,8 +151,10 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-cu "pgrep -x ocu >/dev/null && test \"\$(docker inspect -f '{{.State.Health.Status}}' '$CORE_CONTAINER')\" = healthy && command -v tshark >/dev/null" \
-  || fail "CU·코어·tshark가 준비되지 않았습니다"
+if [[ $CU_EVIDENCE == cu-remote ]]; then
+  cu "pgrep -x ocu >/dev/null && test \"\$(docker inspect -f '{{.State.Health.Status}}' '$CORE_CONTAINER')\" = healthy && command -v tshark >/dev/null" \
+    || fail "CU·코어·tshark가 준비되지 않았습니다"
+fi
 (( SAME_CELL_PRESTART )) || start_capture
 
 if (( DOWNLINK_IMSI_MANAGE_RAN )); then
@@ -223,6 +242,15 @@ if (( DOWNLINK_IMSI_MANAGE_RAN )); then
 fi
 stop_capture
 
+if [[ $CU_EVIDENCE != cu-remote ]]; then
+  # N2 를 보지 않는 모드. 빈 파일을 두어 "보지 않았음" 이 "비어 있었음" 과 같은 모양이 되게 하지 않고,
+  # 판정문의 cu_evidence 와 detection_view 가 그 사실을 말함
+  : >"$OUT/cu.log"; : >"$OUT/amf.log"; : >"$OUT/ngap.pcap"; : >"$OUT/observations.jsonl"
+  # SUCI 보호 방식과 관측 지문은 N2 에서만 읽을 수 있으므로 null 로 둔다. 기대 지문은 우리가 아는
+  # 값이라 그대로 적고, 판정문의 detection_view 가 관측 쪽을 말함
+  printf '{"schema":"downlink-imsi.oracle.v1","protection_scheme":null,"expected_subscriber_fingerprint":"%s","observed_subscriber_fingerprint":null}\n' \
+    "$EXPECTED_FP" >"$OUT/oracle.json"
+else
 cu "O=\$(cat '$REMOTE_PREFIX.cu.offset'); tail -c +\$((O+1)) '$CU_LOG'" >"$OUT/cu.log"
 cu "S=\$(cat '$REMOTE_PREFIX.start.utc'); docker logs --timestamps --since \"\$S\" '$CORE_CONTAINER' 2>&1" >"$OUT/amf.log"
 scp "${ssh_args[@]}" "$CU_HOST:$REMOTE_PREFIX.ngap.pcap" "$OUT/ngap.pcap" >/dev/null
@@ -230,11 +258,12 @@ printf 'frame\ttime_epoch\tsrc\tdst\tran_id\tamf_id\tmessage_type\tscheme_id\tmc
 cu "tshark -r '$REMOTE_PREFIX.ngap.pcap' -Y 'nas-5gs.mm.message_type' -T fields -E separator=/t -e frame.number -e frame.time_epoch -e ip.src -e ip.dst -e ngap.RAN_UE_NGAP_ID -e ngap.AMF_UE_NGAP_ID -e nas-5gs.mm.message_type -e nas-5gs.mm.suci.scheme_id -e e212.mcc -e e212.mnc -e nas-5gs.mm.suci.msin 2>/dev/null" >>"$OUT/nas.raw.tsv"
 python3 "$ROOT/analysis/normalize_pcap.py" "$OUT/nas.raw.tsv" "$EXPECTED_FP" "$OUT"
 unlink "$OUT/nas.raw.tsv"
+fi
 
 printf '{"schema":"downlink-imsi.service.v1","registration_ok":%s,"pdu_session_ok":%s,"ping_ok":%s}\n' "$REGISTRATION_OK" "$PDU_OK" "$PING_OK" >"$OUT/service.json"
 printf '{"schema":"downlink-imsi.process.v1","crash_count":%s,"forced_kill_count":%s}\n' "$UNEXPECTED_EXIT" "$FORCED_KILL" >"$OUT/process.json"
 
-export RUN_ID MODE ENABLE ROOT OUT OAI_BIN UE_CFG UECAP GNB_SHA CORE_SHA DOWNLINK_IMSI_MANAGE_RAN
+export RUN_ID MODE ENABLE ROOT OUT OAI_BIN UE_CFG UECAP GNB_SHA CORE_SHA DOWNLINK_IMSI_MANAGE_RAN CU_EVIDENCE
 python3 - "$OUT/run.json" "$ROOT/patch/downlink-imsi-ue-w38.patch" "$OAI_BIN" "$UE_CFG" "$UECAP" "$OUT/ngap.pcap" <<'PY'
 import hashlib, json, os, pathlib, sys
 output, patch, binary, config, uecap, pcap = map(pathlib.Path, sys.argv[1:])
@@ -245,7 +274,8 @@ value = {
     "source_commit":"6d6782b48484efd935c14e834832032743f9b138", "ue_patch_sha256":sha(patch),
     "ue_binary_sha256":sha(binary), "ue_config_sha256":sha(config), "uecap_sha256":sha(uecap),
     "gnb_config_sha256":os.environ["GNB_SHA"], "core_config_sha256":os.environ["CORE_SHA"],
-    "ngap_pcap_sha256":sha(pcap),
+    "cu_evidence":os.environ["CU_EVIDENCE"],
+    "ngap_pcap_sha256":sha(pcap) if os.environ["CU_EVIDENCE"] == "cu-remote" else None,
     "ran_lifecycle":"managed" if os.environ.get("DOWNLINK_IMSI_MANAGE_RAN", "1") == "1" else "external-persistent",
 }
 output.write_text(json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n")

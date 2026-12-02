@@ -63,9 +63,13 @@ def verify(run_dir: Path) -> dict:
     process = load_object(run_dir / "process.json")
     service = load_object(run_dir / "service.json")
     oracle = load_object(run_dir / "oracle.json")
-    observations = load_observations(run_dir / "observations.jsonl")
+    # 이 저장소가 N2 를 봤는가. external 은 보지 않음 - NGAP 은 CU 와 AMF 사이의 와이어라
+    # DU 에서 뜰 수 없고, 그 시각은 CU 에서 따로 돌고 있는 계측기와 탐지 엔진이 냄.
+    # 그 경우 아래 N2 유래 판정은 모두 None 으로 두어 측정한 것처럼 읽히지 않게 함
+    external = run.get("cu_evidence") == "external"
+    observations = [] if external else load_observations(run_dir / "observations.jsonl")
     ue_log = regular(run_dir / "ue.log").read_text(encoding="utf-8", errors="replace")
-    pcap = regular(run_dir / "ngap.pcap")
+    pcap = None if external else regular(run_dir / "ngap.pcap")
 
     mode = run.get("mode")
     if run.get("schema") != "downlink-imsi.run.v1" or mode not in {"control", "emulation"}:
@@ -76,7 +80,7 @@ def verify(run_dir: Path) -> dict:
     if process.get("schema") != "downlink-imsi.process.v1" or service.get("schema") != "downlink-imsi.service.v1" or oracle.get("schema") != "downlink-imsi.oracle.v1":
         raise ValueError("process/service/oracle 스키마가 잘못됐습니다")
     crash_free = process.get("crash_count") == 0 and process.get("forced_kill_count") == 0
-    pcap_ok = pcap.stat().st_size > 24 and run.get("ngap_pcap_sha256") == sha256(pcap)
+    pcap_ok = None if external else (pcap.stat().st_size > 24 and run.get("ngap_pcap_sha256") == sha256(pcap))
 
     names = [row["message"] for row in observations]
     counts = {name: names.count(name) for name in MESSAGES}
@@ -93,7 +97,12 @@ def verify(run_dir: Path) -> dict:
     control_markers = ue_log.count(CONTROL)
 
     scheme = oracle.get("protection_scheme")
-    if type(scheme) is not int or scheme not in {0, 1, 2}:
+    if external:
+        # N2 를 보지 않는 모드에서는 보호 방식과 관측 지문이 null 이어야 함. 값이 들어 있으면
+        # 측정하지 않은 것을 측정한 것처럼 적은 것이므로 거부함
+        if scheme is not None or oracle.get("observed_subscriber_fingerprint") is not None:
+            raise ValueError("external 모드에서는 N2 유래 oracle 칸이 null이어야 합니다")
+    elif type(scheme) is not int or scheme not in {0, 1, 2}:
         raise ValueError("SUCI protection scheme이 잘못됐습니다")
     expected = oracle.get("expected_subscriber_fingerprint")
     observed = oracle.get("observed_subscriber_fingerprint")
@@ -104,19 +113,32 @@ def verify(run_dir: Path) -> dict:
         raise ValueError("서비스 판정은 boolean이어야 합니다")
 
     if mode == "control":
-        control_healthy = base_sequence and auth_response_at > authentication_at and counts["AuthenticationResponse"] == 1 and counts["IdentityResponse"] == 0 and substituted == 0 and control_markers >= 1 and all(service_values)
-        mechanism = unexpected = False
-        passed = control_healthy and identity_request_absent and pcap_ok and crash_free
+        if external:
+            control_healthy = substituted == 0 and control_markers >= 1 and all(service_values)
+            mechanism = unexpected = False
+            passed = control_healthy and crash_free
+        else:
+            control_healthy = base_sequence and auth_response_at > authentication_at and counts["AuthenticationResponse"] == 1 and counts["IdentityResponse"] == 0 and substituted == 0 and control_markers >= 1 and all(service_values)
+            mechanism = unexpected = False
+            passed = control_healthy and identity_request_absent and pcap_ok and crash_free
     else:
         control_healthy = False
-        unexpected = base_sequence and identity_at > authentication_at and counts["IdentityResponse"] == 1 and identity_request_absent
-        mechanism = unexpected and substituted == 1 and counts["AuthenticationResponse"] == 0
-        passed = mechanism and pcap_ok and crash_free and (scheme != 0 or fingerprints_match)
+        if external:
+            # 단말이 식별 응답을 바꿔 보낸 사실만 이 저장소가 측정함. 망이 그것을 어떻게 다뤘는지는
+            # N2 를 보는 쪽의 판정임
+            unexpected = None
+            mechanism = substituted == 1
+            passed = mechanism and crash_free
+        else:
+            unexpected = base_sequence and identity_at > authentication_at and counts["IdentityResponse"] == 1 and identity_request_absent
+            mechanism = unexpected and substituted == 1 and counts["AuthenticationResponse"] == 0
+            passed = mechanism and pcap_ok and crash_free and (scheme != 0 or fingerprints_match)
 
     return {
         "schema": "downlink-imsi.verdict.v1",
         "run_id": run.get("run_id"),
         "mode": mode,
+        "detection_view": "external-detector" if external else "this-repository",
         "passed": passed,
         "control_healthy": control_healthy,
         "protocol_impact_reproduced": enabled and mechanism,

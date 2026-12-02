@@ -5,7 +5,7 @@
 ## 필수 원칙
 
 1. ZIP·파일 복사본이 아니라 Git clone을 사용한다.
-2. 개별 모듈은 `./tools/ctl.sh doctor --profile <환경>`, 정상 UE 5대 통합 실행은 `./tools/ctl.sh same-cell doctor --profile <환경>`을 먼저 통과한다.
+2. 개별 모듈은 `./tools/ctl.sh doctor --profile <환경>`, 정상 UE 풀 통합 실행은 `./tools/ctl.sh same-cell doctor --profile <환경>`을 먼저 통과한다.
 3. 공식 runner가 없거나 `doctor`가 실패하면 중단한다. OAI 바이너리 직접 실행이나 `/tmp` 수동 스크립트로 대체하지 않는다.
 4. `control`을 먼저 실행하고 `attack`·`emulation`에는 `--enable`을 붙인다.
 5. CU·DU 인스턴스는 그대로 재사용한다. runner가 공격별 DU **프로세스와 설정**을 시작·정리할 수 있지만 인스턴스를 새로 만들거나 삭제하지 않는다.
@@ -48,18 +48,22 @@ install -m 600 profiles/live-e2e.example.conf /root/.config/ran-reproducer/p1-li
 
 ## L3 7종 `same-cell` 통합 실행
 
+> 2026-11-24 경계 결정: 이 절의 cold-start 경로는 **옛 방식(운영 도구 결합) 기록**이다.
+> 공격 도구 범위와 새 진입점은 [BOUNDARY.md](BOUNDARY.md), [PERSISTENT-CELL.md](PERSISTENT-CELL.md)를 따른다.
+
 DU에서 `./run.sh`를 실행하고 가상 환경을 선택하면 아래 공식 `same-cell` 명령으로 연결된다. DU 설정은 자동으로 결정하며 선택 순서는 [컨트롤러 가이드](CONTROL-GUIDE.md#사용자-화면)를 따른다. 자동화에서는 아래 내부 CLI를 사용한다.
 
 ```bash
 ./tools/ctl.sh same-cell doctor --profile p5
 ./tools/ctl.sh same-cell run blind-dos --profile p5 --mode control --run-id blind-control-1
 ./tools/ctl.sh same-cell run blind-dos --profile p5 --mode attack --run-id blind-attack-1 --enable
-./tools/ctl.sh same-cell campaign l3-live --profile p5 --sets 3 --count 5 --enable
+./tools/ctl.sh same-cell campaign l3-live --profile p5 --sets 3 --enable
+./tools/ctl.sh same-cell campaign eval-live --profile p5 --sets 3 --enable
 ```
 
-- **대상 및 모드**: `l3-live`는 L3-01-V·L3-01-O·L3-20·L3-21·L3-24·L3-14·L3-06 7종만 포함한다(AN fixture와 레거시 `uplink-dos` MAC 변조형 제외). 프로토콜 재현은 `attack`, 결과·관측 에뮬레이션은 `emulation`을 사용하며 `--sets 3 --count 5`로 고정한다.
+- **묶음 두 가지**: `l3-live`는 L3-01-V·L3-01-O·L3-20·L3-21·L3-24·L3-14·L3-06 7종의 회귀 묶음이다(레거시 `uplink-dos` MAC 변조형과 AN 회귀 fixture 제외). `eval-live`는 최종 평가 묶음으로 L3-14를 빼고 라이브 AN-02를 넣은 7종(L3-01-V·L3-01-O·L3-20·L3-21·L3-24·L3-06·AN-02)이다. 두 묶음 모두 `--sets 3` 고정이고 정상 UE 수는 프로필 conf 의 `NORMAL_UE_DEFAULT_COUNT` 로 묶이며 모듈당 `control`+`active` 6회로 42회를 실행한다. `l3-live`의 구성은 바꾸지 않는다 — 봉인한 자격 기록이 그 이름으로 남아 있어, 같은 이름이 다른 집합을 가리키면 어느 집합이었는지 가릴 수 없다. 프로토콜 재현은 `attack`, 결과·관측 에뮬레이션은 `emulation`을 사용하며 `--sets 3 --count 5`로 고정한다.
 - **프로세스 생명주기**: 같은 CU·DU 인스턴스와 셀 식별자를 유지한 채 각 `control`/`active` phase마다 DU·broker·UE 프로세스를 정리하고 cold-start한다. CU·코어·dashboard는 유지한다. 실행 중 RF 스트림에 UE를 hot-swap하는 방식이 아니므로 dashboard 시간축에 phase 간 재시작 구간이 남는다.
-- **정상 UE 5대 게이트**: 정상 UE 5대는 OAI `RUs`·`cells`·`zmq` 배열의 독립 virtual RU 5개를 사용한다(공유 RU 경로는 미승인). DU 시작 전 정상 UE 5대와 공격 슬롯이 broker에 연결되며, 공격 전과 종료 직전 정상 UE 5대의 Registration·PDU·gateway ping `5/5`를 기록한다. 공격 슬롯은 대기 중 downlink clock을 유지하고 broker 활성화 응답 뒤 공격별 게이트(`rrc-storm` 전용 게이트, `blind-dos` 피해 UE 공통 RA 게이트 + 공격 UE GUTI 게이트, 나머지 공통 RA 게이트)로 열린다.
+- **정상 UE 풀 게이트**: 정상 UE 풀은 OAI `RUs`·`cells`·`zmq` 배열의 독립 virtual RU 를 대수만큼 사용한다(공유 RU 경로는 미승인). DU 시작 전 정상 UE 풀과 공격 슬롯이 broker에 연결되며, 공격 전과 종료 직전 정상 UE 5대의 Registration·PDU·gateway ping `5/5`를 기록한다. 공격 슬롯은 대기 중 downlink clock을 유지하고 broker 활성화 응답 뒤 공격별 게이트(`rrc-storm` 전용 게이트, `blind-dos` 피해 UE 공통 RA 게이트 + 공격 UE GUTI 게이트, 나머지 공통 RA 게이트)로 열린다.
 - **경로 및 주장 경계**: 탐지 입력을 직접 만들거나 KPM/detector 소켓으로 주입하지 않으며 `UE → ZMQ broker → DU/CU → TeleRAN → production detector → dashboard` 경로만 인정한다. L3-24·L3-14·L3-06은 UE 측 에뮬레이션이며 RF overshadowing·MITM·실제 NAS counter wrap 원인을 주장하지 않는다.
 
 ## 기존 개별 자격 토폴로지 (이력 기준)
@@ -86,7 +90,7 @@ DU에서 `./run.sh`를 실행하고 가상 환경을 선택하면 아래 공식 
 - `control`의 대상 룰 경보 `0건`, `active`의 대상 룰 `RAISE` `1건 이상`(`tools/verify_live_e2e.py` 판정 기준 `>= 1`; p1/p5 실측에서는 각 `1건`)
 - dashboard 수락 `1건 이상`·거절 `0건`
 - runner·바이너리·설정·증거 SHA-256 봉인
-- (`same-cell`) 정상 UE 5대의 공격 전·종료 직전 Registration·PDU·ping `5/5` 봉인
+- (`same-cell`) 정상 UE 풀의 공격 전·종료 직전 Registration·PDU·ping 전원 성공 봉인
 - **dashboard 전송 시점**: 기본값 `CU_DASHBOARD_FOLLOW=1`은 관측이 시작되는 지점(`tools/p5-live-e2e`는 baseline 뒤 detector 재기동 직후, `LIVE_E2E_WAIT_FOR_BASELINE=0`이면 `start_live()` 직후, L3-21·L3-06 runner는 `start_live()` 끝)에서 전송기를 따라가기 모드로 띄워 경보·KPM을 실행 중에 보내고, 종료 시 telemetry·detector를 내린 뒤 SIGTERM으로 멈추고 `--once`로 나머지를 이어 보낸다(같은 `sender.json`, `sender.stdout`·`sender.log`는 이어쓰기). `CU_DASHBOARD_FOLLOW=0`이면 지금처럼 실행이 끝난 뒤 `dashboard_sender.py --once` 한 번만 전송한다. 검증 판정 기준은 두 모드 모두 같다.
 
 2026-11-19 p1 clean-origin에서는 이 절차로 L3 7종 42/42를 통과했다([p1 자격 기록](../artifacts/p1-clean-origin-live-e2e-20261119/README.md)). p1·p5 자격을 p4나 OTA 자격으로 복사하지 않는다.

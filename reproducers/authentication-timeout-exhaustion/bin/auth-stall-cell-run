@@ -206,7 +206,7 @@ if (( MANAGE_RAN )); then
   setsid stdbuf -oL -eL "$DU_BIN" -c "$DU_CONFIG" >"$OUT/du.log" 2>&1 </dev/null &
   DU_PID=$!
   started=$SECONDS
-  until grep -Eqi 'F1 Setup procedure successful|E2 Setup procedure successful|==== DU started ===' "$OUT/du.log"; do
+  until grep -Eqi 'F1 Setup: Procedure completed successfully|==== DU started ===' "$OUT/du.log"; do
     running "$DU_PID" || fail "DU가 조기 종료됐습니다"
     (( SECONDS - started < READY_TIMEOUT_S )) || fail "DU 준비가 시간 초과했습니다"
     sleep .2

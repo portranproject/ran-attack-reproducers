@@ -1,0 +1,100 @@
+# ran-attack-reproducers 단일 설정. 사람이 고치는 파일은 이것 하나임.
+#
+# 쓰는 순서
+#   1  이 파일을 같은 폴더의 testbed.conf 로 복사하고 아래 값을 채운 뒤 chmod 600
+#   2  ./tools/testbed-render       단말 설정, 기지국 설정, 컨트롤러 프로필, 가입자 묶음을 만듦
+#   3  ./tools/ctl.sh setup all     저장소 아래 .local 에 모듈별 OAI 작업 트리와 빌드를 만듦
+#                                   2번보다 먼저 돌리면 컨트롤러 프로필이 없어 정상 단말 단계에서 멈춤
+#   4  ./run.sh                     공격을 고르고 돌림
+#
+# 이 저장소 밖에 있어야 하는 것. 없으면 3번이 멈춤
+#   [A] 기준 OAI 저장소    OAI_BASE. 모듈별 작업 트리를 여기서 worktree 로 뽑음
+#                          없으면 한 번 클론할 것: git clone https://gitlab.eurecom.fr/oai/openairinterface5g.git /root/OAI
+#   [B] 기지국 바이너리    OCUDU_BUILD_DIR. 그 아래 apps/du/odu 가 있어야 함
+#   [C] 코어 컨테이너      CORE_CONTAINER. 가입자 등록을 하는 CU 에서만 떠 있어야 함
+#                          CU 에 이 파일을 같은 내용으로 두고 ./tools/testbed-core-apply 를 한 번 돌림
+#                          setup 은 이 칸을 읽지 않음(코어와 말하지 않으므로)
+#   [D] root 권한          단말과 기지국을 띄우고 netns 를 만들므로 sudo 로 실행함
+#
+# 반드시 채울 칸은 여섯 개임. 나머지는 비워 두면 저장소 기본값을 씀
+#   CU_PRIVATE_IP, DU_PRIVATE_IP     이 테스트베드 두 호스트의 사설 주소
+#   SUBSCRIBER_KEY, SUBSCRIBER_OPC   코어에 등록할 가입자 키와 OPc(32 hex). 코어에 넣은 값과 같아야 함
+#   INVALID_KEY, INVALID_OPC         인증 실패 단말용 키와 OPc(32 hex). 위의 값과 달라야 함
+#   OCUDU_BUILD_DIR 은 기본값이 이 호스트와 다르면 고칠 것
+# 자리표(replace-with-)가 남아 있으면 렌더러가 그 칸의 이름을 들어 멈춤
+#
+# 호스트 자원: 작업 트리 8개 빌드에 디스크 약 10 GB, 단말 16대 동시 실행에 메모리 약 15 GB
+#
+# 우리가 만드는 것은 전부 저장소 아래 .local 에 둠. 저장소를 다른 호스트로 옮기면 경로가 따라감
+#   .local/oai/<모듈>  OAI 작업 트리와 빌드        .local/gnb    기지국 설정(ZMQ, F1 주소를 넣어 렌더)
+#   .local/ue          단말 설정과 가입자 묶음      .local/run    실행 산출물
+#   .local/state       실행 중 상태
+#
+#   ran-testbed.conf  --tools/testbed-render-->  <UE_CONF_DIR>/*.conf   OAI 단말 설정
+#                                                                       역할마다 한 묶음
+#   ZMQ endpoint 와 셀은 여기 적지 않음. 실행할 대수에 맞춰 runner 가 생성함
+#   (workloads/normal-ue/bin/normal-ue 가 multi_ru_config.py 로 만듦)
+#
+# 가입자는 코어에 등록된 것과 같아야 함. 정상 단말이 앞에서부터, 공격 단말이 그 뒤를 씀.
+# 한 실행에서 동시에 뜨는 대수는 정상 단말 수 + 그 공격의 슬롯 수임. 가장 큰 공격은
+# 인증 고착(10대)이므로 NORMAL_UE_COUNT=6 이면 16대가 같이 뜬다. 끝점 상한은 ctl.sh 가
+# 생성된 공격 묶음 대수에서 뽑아 넘기므로 여기에 적지 않는다.
+
+# 생성한 단말 설정을 둘 폴더. 모듈 conf 가 이 아래 파일을 가리킴.
+# 비워 두면 저장소의 .local/ue 를 쓴다 - 우리가 만드는 것은 전부 저장소 아래 .local 에 모은다
+UE_CONF_DIR=
+
+# 이 테스트베드의 두 호스트. F1 과 ZMQ 설정을 이 값으로 생성함
+CU_PRIVATE_IP=replace-with-cu-private-ip
+DU_PRIVATE_IP=replace-with-du-private-ip
+
+# DU 쪽 기지국 설정을 둘 폴더와 코어 컨테이너 이름
+# 비워 두면 저장소 아래 .local/gnb 에 렌더하고 기지국을 그 경로로 띄움
+OCUDU_CONFIG_DIR=
+CORE_CONTAINER=open5gs_5gc
+
+# 호스트마다 다른 입력 하나: 기준 OAI 저장소. 여기서 모듈별 작업 트리를 .local/oai 아래로 뽑는다.
+# 비워 두면 /root/OAI 를 쓴다
+OAI_BASE=
+
+# 아래 셋은 DU 에서만 쓴다(CU 는 가입자 등록만 하므로 읽지 않음).
+# 이 셋이 있으면 렌더러가 정상 단말 풀 프로필 conf(profile-<PROFILE_ID>.conf)까지 만든다.
+# 왜 생성하는가: 그 파일은 이 호스트에만 있는 빌드 경로를 담아 저장소에 넣을 수 없고,
+# 손으로 두면 저장소를 새 호스트에 가져갔을 때 그 파일이 없어 실행이 멈춘다
+# 비워 두면 저장소의 .local/oai/normal-ue 를 쓴다
+NORMAL_UE_OAI_DIR=
+OCUDU_BUILD_DIR=/root/OCUDU/build
+PROFILE_ID=du
+
+# 컨트롤러 프로필(profiles/<PROFILE_ID>.json)에 들어가는 두 값.
+# 그 파일도 렌더러가 만든다 - .gitignore 가 제외하므로 저장소에 둘 수 없고, 손으로 두면
+# 저장소를 새 호스트에 가져갔을 때 --profile 이 풀리지 않는다.
+# SSH_USER: P5_CU_HOST 와 P5_DU_HOST 의 사용자 이름. 두 호스트가 같은 사용자를 쓸 때만 맞는다
+SSH_USER=ubuntu
+# CU_PLATFORM_ROOT: CU 연동 모드에서만 쓴다. 비워 두면 예제의 값이 그대로 들어간다.
+# --du-only 는 이 값을 읽지 않는다(doctor 가 CU 점검을 건너뛴다).
+# 채울 때는 CU 가 detection/build/detector, detection/config/detector.json,
+# telemetry/build/portran 배치일 때만 맞는다. reproctl 이 그 세 경로를 그 꼴로 요구하므로
+# 다른 배치의 CU 에 이 값을 적으면 "profile 경로와 LIVE_E2E 실행 경로가 다릅니다" 로 멈춘다
+CU_PLATFORM_ROOT=
+
+# 가입자. IMSI 는 FIRST 에서 1씩 올려 COUNT 개를 만듦
+SUBSCRIBER_IMSI_FIRST=001010123456780
+SUBSCRIBER_COUNT=16
+SUBSCRIBER_KEY=replace-with-32-hex-digits
+SUBSCRIBER_OPC=replace-with-32-hex-digits
+
+# 정상 단말이 쓰는 대수. 나머지 가입자를 공격 단말이 씀
+NORMAL_UE_COUNT=6
+
+# PDU 세션. UE_IPV4_FIRST 에서 1씩 올려 가입자마다 고정 주소를 줌.
+# 비우면 안 됨 - 코어 가입자 문서의 session.ue.ipv4 가 빈 문자열이 되어 UDR 이 400 을 돌려주고
+# AMF 가 등록을 거부함. 코어의 단말 대역 안에 있어야 함(이 테스트베드는 10.45.0.0/16)
+PDU_DNN=internet
+UE_IPV4_FIRST=10.45.1.2
+PDU_NSSAI_SST=1
+
+# 자격증명 폭주(L3-21)용. 코어에 없는 IMSI 와 틀린 키여야 등록이 거부됨
+INVALID_IMSI=001019999999999
+INVALID_KEY=replace-with-32-hex-digits
+INVALID_OPC=replace-with-32-hex-digits

@@ -1,0 +1,30 @@
+# DU에서 실행하는 direct 1-cell ZMQ 예시. 키 파일 자체는 저장소에 두지 않는다.
+# 주소와 경로는 자기 환경 값으로 바꿔 쓴다.
+OAI_BIN=/root/OAI-uplink-imsi-w38/cmake_targets/ran_build/build/nr-uesoftmodem
+UE_CFG=/root/oai_nrue_5ue.conf
+UECAP=/root/OAI-uplink-imsi-w38/targets/PROJECTS/GENERIC-NR-5GC/CONF/uecap_ports1.xml
+DU_CTL=/root/workspace/ctl.sh
+DU_CFG=/root/OCUDU/configs/du.yaml
+
+# 탐지 판정을 어디서 얻는가. 기본은 CU 에 접속하지 않는 방식임
+#	du-local  F1-C 를 이 호스트에서 떠서 증거로 씀. DU 가 그 연관을 맺으므로 같은 패킷이 보임
+#	cu-remote  이 러너가 CU 에 접속해 계측기와 탐지 엔진을 띄움. 아래 CU_HOST 와 SSH_KEY 가 필요함
+CU_EVIDENCE=du-local
+CU_HOST=ubuntu@172.31.5.10
+CU_IP=172.31.5.10
+DU_IP=172.31.5.11
+SSH_KEY=/root/auth-timeout-secrets/portran-key.pem
+KNOWN_HOSTS=/root/auth-timeout-secrets/known_hosts
+CU_LOG=/tmp/ocu.log
+CORE_CONTAINER=open5gs_5gc
+CORE_CONFIG_REMOTE=/root/OCUDU/docker/open5gs/open5gs-5gc.yml
+
+TUN=oaitun_ue1
+PING_TARGET=10.45.1.1
+# 단말 5대가 필요한 이유: 탐지 룰이 창 60초 안에 식별 요청 5건을 요구함
+UPLINK_IMSI_UE_COUNT=6
+# 재등록을 단말마다 벌리는 시간. 0으로 두면 5대가 한꺼번에 RA 를 해 경합이 남
+UPLINK_IMSI_STAGGER_MS=3000
+ATTACH_TIMEOUT_S=120
+REREGISTER_TIMEOUT_S=15
+OBSERVE_TIMEOUT_S=12

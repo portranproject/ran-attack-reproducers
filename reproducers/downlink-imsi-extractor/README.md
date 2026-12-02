@@ -43,7 +43,7 @@ OAI UE                       OCUDU DU/CU                 Open5GS
 ./tools/ctl.sh run downlink-imsi emulation dl-emu-01 --profile p5 --enable
 ./tools/ctl.sh campaign downlink-imsi dl-camp-01 --profile p5 --enable
 
-# 정상 UE 5대 same-cell E2E 실행 (p1/p5)
+# 정상 UE 풀과 같은 셀에서 same-cell E2E 실행 (p1/p5)
 ./tools/ctl.sh same-cell run downlink-imsi --profile p1 --mode control --run-id sc-dl-ctrl-1
 ./tools/ctl.sh same-cell run downlink-imsi --profile p1 --mode emulation --run-id sc-dl-emu-1 --enable
 ```

@@ -18,6 +18,12 @@ P5_CORE_CONTAINER=${P5_CORE_CONTAINER:-open5gs_5gc}
 P5_VICTIM_TUN=${P5_VICTIM_TUN:-oaitun_ue1p1}
 P5_PING_TARGET=${P5_PING_TARGET:-10.45.1.1}
 P5_EXTERNAL_RAN=${P5_EXTERNAL_RAN:-0}
+# 망 쪽(N2) 증거를 이 저장소가 모으는가.
+#   cu-remote  CU 에 ssh 로 붙어 AMF 로그, CU 로그, NGAP pcap 을 가져온다. 종전 동작임
+#   external   CU 에 붙지 않는다. F1AP 은 DU 에서 같은 와이어로 뜨고, NGAP 과 CU 로그와 AMF 로그는
+#              DU 에 없으므로 빈 것으로 둔다. 망 쪽 판정은 CU 에서 돌고 있는 탐지 엔진이 냄.
+#              피해 단말의 5G-S-TMSI 는 두 모드 모두 단말 로그에서 읽으므로 공격은 영향 없음
+CU_EVIDENCE=${CU_EVIDENCE:-cu-remote}
 
 fail() { echo "blind-p5-hook: $*" >&2; exit 1; }
 need_file() { [[ -f $2 && ! -L $2 ]] || fail "$1 must be a regular non-symlink file"; }
@@ -44,6 +50,13 @@ state_dir() {
 fetch_amf_raw() {
   local state since
   state=$(state_dir "${BLIND_LOG_SLICE_STATE_DIR:-}")
+  if [[ $CU_EVIDENCE == external ]]; then
+    # AMF 로그는 CU 쪽에만 있음. 빈 파일을 두고 경로는 그대로 넘겨, 아래 단계가 그 파일을
+    # 읽되 아무 행도 얻지 못하게 함(측정하지 않았음이 빈 내용으로 드러남)
+    : >"$state/amf.raw"
+    export BLIND_AMF_RAW_LOG=$state/amf.raw
+    return 0
+  fi
   need_file "log start timestamp" "$state/start.utc"
   since=$(<"$state/start.utc")
   [[ $since =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]] || fail "invalid log start timestamp"
@@ -102,7 +115,9 @@ case $ACTION in
       [[ $pid =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null \
         || fail "DU process is not alive"
     fi
-    grep -Eqi 'F1 Setup procedure successful|E2 Setup procedure successful' "$P5_DU_LOG" \
+    # 이 DU 빌드는 "F1 Setup: Procedure completed successfully." 로 찍는다(실측 2026-12-01).
+    # E2 쪽 줄은 Near-RT RIC 가 떠 있어야 나오고 이 묶음은 RIC 를 띄우지 않는다
+    grep -Eqi 'F1 Setup: Procedure completed successfully' "$P5_DU_LOG" \
       || fail "DU is not F1/E2 ready"
     ;;
   endpoint-ready)
@@ -123,8 +138,13 @@ case $ACTION in
     ;;
   log-start)
     state=$(state_dir "${BLIND_LOG_SLICE_STATE_DIR:-}")
-    cu "date -u +%Y-%m-%dT%H:%M:%S.%NZ" >"$state/start.utc"
-    cu "stat -c %s '$P5_CU_LOG'" >"$state/cu.offset"
+    if [[ $CU_EVIDENCE == external ]]; then
+      date -u +%Y-%m-%dT%H:%M:%S.%NZ >"$state/start.utc"
+      echo 0 >"$state/cu.offset"
+    else
+      cu "date -u +%Y-%m-%dT%H:%M:%S.%NZ" >"$state/start.utc"
+      cu "stat -c %s '$P5_CU_LOG'" >"$state/cu.offset"
+    fi
     stat -c %s "$P5_DU_LOG" >"$state/du.offset"
     ;;
   snapshot)
@@ -139,7 +159,11 @@ case $ACTION in
     cu_offset=$(<"$state/cu.offset")
     du_offset=$(<"$state/du.offset")
     [[ $cu_offset =~ ^[0-9]+$ && $du_offset =~ ^[0-9]+$ ]] || fail "invalid log offset"
-    cu "tail -c +$((cu_offset + 1)) '$P5_CU_LOG'" >"$state/cu.raw"
+    if [[ $CU_EVIDENCE == external ]]; then
+      : >"$state/cu.raw"
+    else
+      cu "tail -c +$((cu_offset + 1)) '$P5_CU_LOG'" >"$state/cu.raw"
+    fi
     tail -c +$((du_offset + 1)) "$P5_DU_LOG" >"$state/du.raw"
     python3 "$P5_EVIDENCE_PY" normalize \
       --amf-raw "$state/amf.raw" --cu-raw "$state/cu.raw" --du-raw "$state/du.raw" \
@@ -153,20 +177,38 @@ case $ACTION in
       port=38412; [[ $name == f1ap ]] && port=38472
       remote="/tmp/blind-${BLIND_RUN_ID}-${name}.pcap"
       log="/tmp/blind-${BLIND_RUN_ID}-${name}.tcpdump.log"
-      pid=$(cu "test ! -e '$remote'; nohup setsid tcpdump -i any -U -s 0 -w '$remote' 'sctp port $port' >'$log' 2>&1 </dev/null & echo \$!")
+      if [[ $CU_EVIDENCE == external ]]; then
+        # NGAP 은 CU 와 AMF 사이라 DU 에 흐르지 않음. 그 자리는 뜨지 않고 빈 pcap 으로 남긴다
+        [[ $name == f1ap ]] || { printf 'external\n' >"$state/$name.pid"; continue; }
+        test ! -e "$remote"
+        nohup setsid tcpdump -i any -U -s 0 -w "$remote" "sctp port $port" >"$log" 2>&1 </dev/null &
+        pid=$!
+      else
+        pid=$(cu "test ! -e '$remote'; nohup setsid tcpdump -i any -U -s 0 -w '$remote' 'sctp port $port' >'$log' 2>&1 </dev/null & echo \$!")
+      fi
       [[ $pid =~ ^[1-9][0-9]*$ ]] || fail "cannot start $name capture"
       printf '%s\n' "$pid" >"$state/$name.pid"
-      cu "kill -0 '$pid'"
+      if [[ $CU_EVIDENCE == external ]]; then kill -0 "$pid"; else cu "kill -0 '$pid'"; fi
     done
     ;;
   capture-stop)
     safe_run_id || fail "invalid BLIND_RUN_ID"
     state=$(state_dir "${BLIND_CAPTURE_STATE_DIR:-}")
-    stop_capture "$state" ngap
-    stop_capture "$state" f1ap
-    cu "cat '/tmp/blind-${BLIND_RUN_ID}-ngap.pcap'" >"$BLIND_NGAP_PCAP_PATH"
-    cu "cat '/tmp/blind-${BLIND_RUN_ID}-f1ap.pcap'" >"$BLIND_F1AP_PCAP_PATH"
-    cu "unlink '/tmp/blind-${BLIND_RUN_ID}-ngap.pcap'; unlink '/tmp/blind-${BLIND_RUN_ID}-f1ap.pcap'; unlink '/tmp/blind-${BLIND_RUN_ID}-ngap.tcpdump.log' 2>/dev/null || true; unlink '/tmp/blind-${BLIND_RUN_ID}-f1ap.tcpdump.log' 2>/dev/null || true"
+    if [[ $CU_EVIDENCE == external ]]; then
+      pid=$(<"$state/f1ap.pid")
+      kill -INT "$pid" 2>/dev/null || true
+      for _ in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+      : >"$BLIND_NGAP_PCAP_PATH"
+      cat "/tmp/blind-${BLIND_RUN_ID}-f1ap.pcap" >"$BLIND_F1AP_PCAP_PATH"
+      unlink "/tmp/blind-${BLIND_RUN_ID}-f1ap.pcap"
+      unlink "/tmp/blind-${BLIND_RUN_ID}-f1ap.tcpdump.log" 2>/dev/null || true
+    else
+      stop_capture "$state" ngap
+      stop_capture "$state" f1ap
+      cu "cat '/tmp/blind-${BLIND_RUN_ID}-ngap.pcap'" >"$BLIND_NGAP_PCAP_PATH"
+      cu "cat '/tmp/blind-${BLIND_RUN_ID}-f1ap.pcap'" >"$BLIND_F1AP_PCAP_PATH"
+      cu "unlink '/tmp/blind-${BLIND_RUN_ID}-ngap.pcap'; unlink '/tmp/blind-${BLIND_RUN_ID}-f1ap.pcap'; unlink '/tmp/blind-${BLIND_RUN_ID}-ngap.tcpdump.log' 2>/dev/null || true; unlink '/tmp/blind-${BLIND_RUN_ID}-f1ap.tcpdump.log' 2>/dev/null || true"
+    fi
     ;;
   network-events)
     need_file "P5_EVIDENCE_PY" "$P5_EVIDENCE_PY"

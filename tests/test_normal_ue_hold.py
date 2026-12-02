@@ -195,7 +195,7 @@ normal_hold {seconds} pre
 
     def test_hour_guard_waits_only_when_the_run_could_cross_the_hour(self):
         ctl = CTL.read_text()
-        self.assertIn("SAME_CELL_HOUR_GUARD=${SAME_CELL_HOUR_GUARD:-1}", ctl)
+        self.assertIn("SAME_CELL_HOUR_GUARD=${SAME_CELL_HOUR_GUARD:-0}", ctl)
         self.assertIn("SAME_CELL_HOUR_GUARD_MARGIN_S=${SAME_CELL_HOUR_GUARD_MARGIN_S:-360}", ctl)
         verify = (ROOT / "tools/verify_live_e2e.py").read_text()
         self.assertIn("HOUR_GUARD_WAIT_STARTED_AT", verify)
@@ -241,12 +241,15 @@ normal_hold {seconds} pre
                 "--mode", "attack", "--run-id", "deadline-1", "--enable", "--dry-run"]
         default = subprocess.run(base, text=True, capture_output=True, env=dict(os.environ))
         self.assertEqual(default.returncode, 0, default.stderr)
-        self.assertIn(" -d 240", default.stdout)
+        # 기본 타임라인(붙고 35초 뒤 공격, 공격 뒤 10초)이 마감에 더해짐
+        self.assertIn(" -d 285", default.stdout)
+        self.assertIn("BROKER_NORMAL_PRE_HOLD_S=35", default.stdout)
+        self.assertIn("BROKER_NORMAL_POST_HOLD_S=10", default.stdout)
         shifted_env = dict(os.environ, BROKER_NORMAL_PRE_HOLD_S="45", BROKER_NORMAL_POST_HOLD_S="120")
         shifted = subprocess.run(base, text=True, capture_output=True, env=shifted_env)
         self.assertEqual(shifted.returncode, 0, shifted.stderr)
         self.assertIn(" -d 405", shifted.stdout)
-        self.assertNotIn(" -d 240", shifted.stdout)
+        self.assertNotIn(" -d 285", shifted.stdout)
 
     def test_campaign_dry_run_carries_the_holds_to_every_runner(self):
         result = subprocess.run(
@@ -291,13 +294,17 @@ normal_hold {seconds} pre
             (out / "broker.log").write_text("log\n")
             (out / "normal-hold.tsv").write_text(
                 "1700000000000000000\tpre\t5\n1700000000000000001\tpost\t5\n")
+            # 전후 증거 검사가 정상 단말 수를 인자로 받으므로 틀에서도 같은 수를 준다.
+            # 한 곳에서만 적어 두 자리가 어긋나지 않게 함
+            normal_count = 5
             rows = [{"phase": phase, "ue": ue, "ping_ok": True}
-                    for phase in ("before", "after") for ue in range(1, 6)]
+                    for phase in ("before", "after")
+                    for ue in range(1, normal_count + 1)]
             (out / "normal-health.jsonl").write_text(
                 "".join(json.dumps(row) + "\n" for row in rows))
             script = (
                 "set -euo pipefail\n"
-                f"CHILD_OUTPUT={child}\nRUN_OUT={out}\n"
+                f"CHILD_OUTPUT={child}\nRUN_OUT={out}\nCOUNT={normal_count}\n"
                 + body + "\nembed_self_live_evidence\n"
             )
             result = subprocess.run(

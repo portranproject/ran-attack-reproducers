@@ -108,7 +108,7 @@ class BridgeConversionTest(unittest.TestCase):
         bridge = load_bridge()
         payload = (b"\x01\x00\xff\x7f\x00\x80" * 4)
         converted = bridge.c16_to_cf(payload)
-        self.assertEqual(len(converted), 4 * 4 * 2)
+        self.assertEqual(len(converted), 6 * 4 * 2)
         back = bridge.cf_to_c16(converted)
         self.assertEqual(len(back), len(payload))
 

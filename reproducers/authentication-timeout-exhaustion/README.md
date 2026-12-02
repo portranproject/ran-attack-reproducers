@@ -42,7 +42,7 @@
 ./tools/ctl.sh run auth-timeout attack auth-atk-01 --profile p5 --enable
 ./tools/ctl.sh campaign auth-timeout auth-camp-01 --profile p5 --enable
 
-# 정상 UE 5대 same-cell E2E 실행 (p1/p5)
+# 정상 UE 풀과 같은 셀에서 same-cell E2E 실행 (p1/p5)
 ./tools/ctl.sh same-cell run auth-timeout --profile p1 --mode control --run-id sc-auth-ctrl-1
 ./tools/ctl.sh same-cell run auth-timeout --profile p1 --mode attack --run-id sc-auth-atk-1 --enable
 ```

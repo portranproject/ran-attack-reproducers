@@ -44,7 +44,7 @@ progress() { printf '[진행] %s\n' "$*" >&2; }
 [[ $SCENARIO =~ ^[a-z0-9][a-z0-9-]{0,63}$ ]] || fail "안전한 SCENARIO가 필요합니다"
 [[ $MODE == control || $MODE == attack || $MODE == emulation ]] || fail "mode가 잘못됐습니다"
 [[ $RUN_ID =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$ ]] || fail "안전한 RUN_ID가 필요합니다"
-[[ $RULE =~ ^L3-[0-9]{2}(-[A-Z])?$ ]] || fail "안전한 RULE이 필요합니다"
+[[ $RULE =~ ^(L3-[0-9]{2}(-[A-Z])?|AN-[0-9]{2})$ ]] || fail "안전한 RULE이 필요합니다"
 [[ $REQUIRE_SAME_CELL == 0 || $REQUIRE_SAME_CELL == 1 ]] || fail "LIVE_E2E_REQUIRE_SAME_CELL은 0 또는 1이어야 합니다"
 [[ $WAIT_FOR_BASELINE == 0 || $WAIT_FOR_BASELINE == 1 ]] || fail "LIVE_E2E_WAIT_FOR_BASELINE은 0 또는 1이어야 합니다"
 [[ $BASELINE_TIMEOUT_S =~ ^[1-9][0-9]*$ && $BASELINE_TIMEOUT_S -le 600 ]] \

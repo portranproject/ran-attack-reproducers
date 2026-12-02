@@ -2,7 +2,7 @@
   "schema": "ran-reproducer.module.v1",
   "id": "ue-capability-hijacking",
   "module": "ue-capability-hijacking",
-  "name": "보안 전 UE Capability Information 주입",
+  "name": "단말 성능 정보 탈취",
   "aliases": ["ue-capability", "capability"],
   "rule_ids": ["L3-14"],
   "reproduction_level": "protocol-observation-emulation",

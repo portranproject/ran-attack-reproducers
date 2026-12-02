@@ -60,7 +60,10 @@ def verify(run_dir: Path) -> dict:
     process = load_object(run_dir / "process.json")
     service = load_object(run_dir / "service.json")
     oracle = load_object(run_dir / "oracle.json")
-    rows = load_observations(run_dir / "observations.jsonl")
+    # F1 관측표는 tshark 가 있는 호스트에서만 만듦. 없으면 run.json 이 미측정이라고 적고,
+    #   그때 빈 표를 "그런 메시지가 없었다" 로 읽으면 안 됨 - 세지 못한 것과 없는 것은 다른 뜻임
+    wire_measured = run.get("wire_evidence", "measured") == "measured"
+    rows = load_observations(run_dir / "observations.jsonl") if wire_measured else []
     ue_log = regular(run_dir / "ue.log").read_text(encoding="utf-8", errors="replace")
     pcap = regular(run_dir / "f1.pcap")
 
@@ -100,12 +103,14 @@ def verify(run_dir: Path) -> dict:
     crash_free = process.get("crash_count") == 0 and process.get("forced_kill_count") == 0
     anomalous_control_message = any(row["message"] == "UECapabilityInformation" and row["rrc_security_before"] == "OFF" for row in rows)
     if mode == "control":
-        control_healthy = not anomalous_control_message and injected_markers == 0 and all(service_values)
+        control_healthy = (injected_markers == 0 and all(service_values)
+                           and (not anomalous_control_message if wire_measured else True))
         mechanism = False
         passed = control_healthy and pcap_ok and crash_free
     else:
         control_healthy = False
-        mechanism = unsolicited and injected_markers == 1
+        # 와이어 표가 없으면 순서(unsolicited)를 판정할 수 없으므로 단말 로그만으로 봄
+        mechanism = (unsolicited and injected_markers == 1) if wire_measured else injected_markers == 1
         passed = mechanism and pcap_ok and crash_free
 
     return {
@@ -115,17 +120,19 @@ def verify(run_dir: Path) -> dict:
         "passed": passed,
         "control_healthy": control_healthy,
         "pre_security_injection_observed": enabled and mechanism,
-        "unsolicited_information_observed": enabled and unsolicited,
+        "unsolicited_information_observed": (enabled and unsolicited) if wire_measured else None,
         "service_effect_observed": enabled and not all(service_values),
         "mitm_relay_observed": False,
         "capability_content_modified": False,
         "capability_downgrade_accepted": False,
         "checks": {
-            "rrc_setup_complete_count": counts["RRCSetupComplete"],
-            "security_mode_command_count": counts["SecurityModeCommand"],
-            "security_mode_complete_count": counts["SecurityModeComplete"],
-            "ue_capability_enquiry_count": counts["UECapabilityEnquiry"],
-            "ue_capability_information_count": counts["UECapabilityInformation"],
+            # 세지 못했으면 수를 적지 않음. 0 을 적으면 "그런 메시지가 없었다" 로 읽힘
+            "wire_cross_check": "measured" if wire_measured else "unmeasured",
+            "rrc_setup_complete_count": counts["RRCSetupComplete"] if wire_measured else None,
+            "security_mode_command_count": counts["SecurityModeCommand"] if wire_measured else None,
+            "security_mode_complete_count": counts["SecurityModeComplete"] if wire_measured else None,
+            "ue_capability_enquiry_count": counts["UECapabilityEnquiry"] if wire_measured else None,
+            "ue_capability_information_count": counts["UECapabilityInformation"] if wire_measured else None,
             "injected_marker_count": injected_markers,
             "normal_marker_count": normal_markers,
             "f1_pcap_nonempty_and_matched": pcap_ok,

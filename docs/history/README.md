@@ -7,11 +7,15 @@
 - **2026-10**: `RRCSetupComplete` 미전송형(`L3-01-V`) 문헌 조사, 재현기 설계, p5 ZMQ 다중 UE·브로커 실측을 수행했다.
 - **2026-11 초~중순**: L3 공격 7종(레거시 `uplink-dos` MAC 변조 에뮬레이션 포함)과 AN 참고 fixture 6종을 `reproducer.json`·`ctl.sh`·`tools/reproctl.py` 플랫폼으로 통합하고 p5 개별 자격을 완료했다.
 - **2026-11-19**: p1 clean-origin 환경에서 정상 UE 5대와 같은 셀로 L3 7종을 실행해 42/42 same-cell E2E 자격을 통과했다([p1 자격 결과](../../artifacts/p1-clean-origin-live-e2e-20261119/README.md)).
+- **2026-11-29**: p1 을 골든 AMI 로 다시 만들고 코어를 `v2.7.0` 으로 내린 뒤, 정상 단말 6대와 같은 셀에서 공격 8종을 화면 UI 로 돌려 CU 쪽 탐지 판정까지 확인했다. `L3-01-V` 와 `L3-20` 에서 `high` 를 측정했다([p1 재구축과 공격 8종 종단 재현](p1-rebuild-20261129.md)).
+- **2026-11-30**: 새 p1 의 코어가 `v2.7.6` 으로 올라와 `blind-dos` 가 medium 에서 멈춤. `v2.7.0` 으로 내려 high 를 세웠고 그 과정의 함정을 기록함.
 
 ## `docs/history/` 문서 목록
 
 | 문서 | 작성 시점 | 내용 및 현행 대체 위치 |
 |---|---|---|
+| [core-v270-20261130.md](core-v270-20261130.md) | 2026-11-30 | 코어 판이 `blind-dos` 등급을 가르는 까닭, 판 교체 측정, 새 박스에서 되풀이할 함정 넷 |
+| [p1-rebuild-20261129.md](p1-rebuild-20261129.md) | 2026-11-29 | p1 재구축, 코어 `v2.7.0` 내림, 공격 8종 종단 재현과 등급 측정, 이 라운드에 고친 7건 |
 | [testbed-limitations.md](testbed-limitations.md) | 2026-10-20 | p5 ZMQ 환경 초기 제약 메모. 단일 라디오 포트쌍 한계와 `./ctl.sh status`는 [normal-ue](../../workloads/normal-ue/README.md)와 [docs/ATTACK-CATALOG.md#주장과-한계](../ATTACK-CATALOG.md#주장과-한계)로 대체됐다 |
 | [testbed-checklist.md](testbed-checklist.md) | 2026-10-16~11-02 | `## 16.`부터 시작하는 p5 RSS 디버깅 발췌본. 제거된 스크립트(`collect.sh`, `deploy.sh`, `run_attack.sh`, `./ctl.sh up`) 기록은 [PORTING-GUIDE.md](../../PORTING-GUIDE.md)와 [docs/E2E-EXECUTION-GUIDE.md](../E2E-EXECUTION-GUIDE.md)로 대체됐다 |
 

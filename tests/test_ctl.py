@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+import re
 import json
 import pathlib
 import subprocess
@@ -157,6 +158,56 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(result.stdout.count("auth-stall-cell-run"), 6)
         self.assertNotIn("auth-timeout-run", result.stdout)
 
+    def test_du_only_removes_the_cu_live_path(self):
+        for attack, mode in (
+            ("rrc-storm", "attack"), ("auth-timeout", "attack"),
+            ("downlink-imsi", "emulation"), ("ue-capability", "emulation"),
+            ("uplink-identifier-exposure", "emulation"),
+        ):
+            with self.subTest(attack=attack):
+                args = ("same-cell", "run", attack, "--profile", "p5",
+                        "--mode", mode, "--enable")
+                base = self.run_ctl(*args, "--dry-run")
+                du_only = self.run_ctl(*args, "--du-only", "--dry-run")
+                self.assertEqual(base.returncode, 0, base.stderr)
+                self.assertEqual(du_only.returncode, 0, du_only.stderr)
+                self.assertIn("p5-live-e2e", base.stdout)
+                self.assertNotIn("p5-live-e2e", du_only.stdout)
+
+    def test_du_only_runs_blind_dos_without_touching_the_cu(self):
+        """blind-dos 는 DU 단독 모드에서 CU 에 접속하지 않는다.
+
+        F1AP 은 DU 와 CU 사이의 와이어이고 DU 가 그 SCTP 연관을 자기 주소에 바인드하므로
+        같은 패킷이 DU 에서 보인다. NGAP 과 AMF 로그는 DU 에 없으므로 그 자리는 비우고,
+        망 쪽 판정은 CU 에서 따로 돌고 있는 탐지 엔진이 낸다. 그래서 CU_EVIDENCE=external
+        이 runner 에 넘어가야 한다.
+        """
+        result = self.run_ctl(
+            "same-cell", "run", "blind-dos", "--profile", "p5",
+            "--mode", "attack", "--enable", "--du-only", "--dry-run",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("CU_EVIDENCE=external", result.stdout)
+        self.assertNotIn("CU 를 읽습니다", result.stdout)
+        self.assertNotIn("p5-live-e2e", result.stdout)
+
+
+    def test_du_only_runs_l3_06_without_starting_the_cu_telemetry(self):
+        """l3-06 은 DU 단독 모드에서 CU 의 계측기와 탐지기를 띄우지 않는다.
+
+        cu-remote 에서는 이 모듈의 runner 가 CU 에 ssh 로 들어가 계측기와 탐지기를 직접
+        띄우고 끝낼 때 다시 끈다. CU 에서 이미 솔루션이 돌고 있는 배치에서는 그것을 끄면
+        안 되므로, DU 단독 모드에서는 CU_EVIDENCE=external 로 돌려 CU 에 접속하지 않고
+        단말 쪽만 측정한다. 탐지 판정은 CU 에서 돌고 있는 탐지 엔진이 낸다.
+        """
+        result = self.run_ctl(
+            "same-cell", "run", "l3-06", "--profile", "p5",
+            "--mode", "emulation", "--enable", "--du-only", "--dry-run",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("CU_EVIDENCE=external", result.stdout)
+        self.assertNotIn("p5-live-e2e", result.stdout)
+
     def test_same_cell_suite_dry_run_uses_seven_live_ran_paths(self):
         result = self.run_ctl(
             "same-cell", "campaign", "l3-live", "--campaign-id", "suite",
@@ -164,7 +215,7 @@ class ControllerTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.count("실행 예정:"), 42)
-        self.assertEqual(result.stdout.count("timeout --signal=TERM --kill-after=60s 900s"), 42)
+        self.assertEqual(result.stdout.count("timeout --signal=TERM --kill-after=120s 900s"), 42)
         self.assertEqual(result.stdout.count("LIVE_E2E_WAIT_FOR_BASELINE=1"), 30)
         for runner in (
             "rss-broker-witness", "auth-stall-cell-run", "blind-run",
@@ -173,6 +224,7 @@ class ControllerTest(unittest.TestCase):
         ):
             self.assertIn(runner, result.stdout)
         self.assertNotIn("generate_rule_signal.py", result.stdout)
+        self.assertNotIn("uplink-imsi-run", result.stdout)
         rrc_lines = [line for line in result.stdout.splitlines() if "rss-broker-witness" in line]
         self.assertEqual(len(rrc_lines), 6)
         self.assertTrue(all(
@@ -184,6 +236,40 @@ class ControllerTest(unittest.TestCase):
             and "BROKER_NORMAL_PRE_HOLD_S=30" in line
             for line in rrc_lines
         ))
+
+    def test_eval_suite_dry_run_swaps_ue_capability_for_an_02(self):
+        result = self.run_ctl(
+            "same-cell", "campaign", "eval-live", "--campaign-id", "suite",
+            "--sets", "3", "--count", "5", "--enable", "--dry-run",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("실행 예정:"), 42)
+        self.assertEqual(result.stdout.count("timeout --signal=TERM --kill-after=120s 900s"), 42)
+        self.assertEqual(result.stdout.count("LIVE_E2E_WAIT_FOR_BASELINE=1"), 30)
+        for runner in (
+            "rss-broker-witness", "auth-stall-cell-run", "blind-run",
+            "uplink-credential-flood-run", "downlink-imsi-run",
+            "nas-counter-desync-run", "uplink-imsi-run",
+        ):
+            self.assertIn(runner, result.stdout)
+        self.assertNotIn("ue-capability-run", result.stdout)
+        self.assertNotIn("generate_rule_signal.py", result.stdout)
+        an_lines = [line for line in result.stdout.splitlines() if "uplink-imsi-run" in line]
+        self.assertEqual(len(an_lines), 6)
+        self.assertTrue(all(
+            "tools/p5-live-e2e" in line
+            and re.search(r"p5-live-e2e uplink-identifier-exposure \S+ \S+ AN-02 ", line)
+            and "LIVE_E2E_WAIT_FOR_BASELINE=1" in line
+            for line in an_lines
+        ))
+
+    def test_same_cell_campaign_rejects_unknown_suite(self):
+        result = self.run_ctl(
+            "same-cell", "campaign", "l3-all",
+            "--sets", "3", "--count", "5", "--enable", "--dry-run",
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("l3-live, eval-live 또는 final-live", result.stderr)
 
     def test_same_cell_p1_dry_run_uses_p1_normal_ue_config(self):
         result = self.run_ctl(

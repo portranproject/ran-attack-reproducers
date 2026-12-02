@@ -1,5 +1,12 @@
 {
-  "schema": "ran-reproducer.integration-lock.v1",
+  "dashboard": {
+    "commit": "01a1a44a12ed7b3b6a1fe7465849d1f3daa41e20",
+    "repository": "https://github.com/portranproject/dashboard"
+  },
+  "detector": {
+    "commit": "766f5569d0ddb425c14bf210a31c38ac60eceef9",
+    "repository": "https://github.com/portranproject/detection"
+  },
   "reproducer": {
     "minimum_commit": "9acd6cbfac17500ffb6290e1bd14378d45fb01e5",
     "required_files": {
@@ -8,21 +15,21 @@
       "references/manifest.json": "be9de845bb252f7f28b54812c73348fc4a5e72f7c914bf4ed9cc157e25156872",
       "reproducers/authentication-timeout-exhaustion/analysis/multi_ru_config.py": "5b8f05bf395af0ec9fe901d355e324e9035d4d119c7c022a9fb0c1f175191bcb",
       "reproducers/authentication-timeout-exhaustion/analysis/verify_cell_flood.py": "f65422787fe7a8f6096cba5bce611cff745616cc49d1d6f5ef501b6eb89fae9f",
-      "reproducers/authentication-timeout-exhaustion/bin/auth-stall-cell-run": "cfb1531238f722d2f4add69bf2750c8f09310df897bdf478d824366f3b5b4d3b",
-      "reproducers/authentication-timeout-exhaustion/bin/auth-timeout-build": "adfebfa9e8cac1c2465c104a4488dfe828137214edd3b1e8066563eab49eb9cf",
+      "reproducers/authentication-timeout-exhaustion/bin/auth-stall-cell-run": "841dcffd7e027f29a28113ffd30770412f1b915e8d08a4f56ffb2169b2a0bfd8",
+      "reproducers/authentication-timeout-exhaustion/bin/auth-timeout-build": "47062f4a6ee18e55fd924f7f362f6fc0093bec529cb840a6dd36ffaae829c880",
       "reproducers/authentication-timeout-exhaustion/patch/auth-timeout-ue-w38.patch": "c11aac61338388f1b2b27d8124022fba38d553ba752c6e71314565720334a3ad",
       "reproducers/authentication-timeout-exhaustion/patch/ru-sharing-w38.patch": "b31d338d92efdf760b34d87f0b1dbde451bd4ee053a2a24e141186ffb4f4565a",
       "reproducers/authentication-timeout-exhaustion/patch/same-cell-ra-gate-w38.patch": "1d577eef44b2a5850f1178b67a46978655593f4476be7c2f4f696c963ba0485d",
-      "reproducers/blind-dos/bin/blind-build": "049673d8ae04c5cb744bd0f341fdfc85eb6048129cb79bb31a79ca730aa0dc5d",
-      "reproducers/blind-dos/bin/blind-p5-phase": "f5578ce804e72ea090bc8e749e03d1457762034f2460e34167fad654c06059d8",
-      "reproducers/blind-dos/bin/blind-run": "279216579fd9b11f3ba8c0e04b991fc1a3711d27da723c8d618500c998623af1",
+      "reproducers/blind-dos/bin/blind-build": "763ef1e7deb1add417d2bae8c47927045e98e4229727254fee5038dfe16789b8",
+      "reproducers/blind-dos/bin/blind-p5-phase": "1460382ee375e18d59ac17cc4e778aab2b439175b32eb95113954573fd46443a",
+      "reproducers/blind-dos/bin/blind-run": "b5d6370b48ef763336a5c716882c9698f3d42c8d9682cf8d34b1c63693e7b8bf",
       "reproducers/blind-dos/reference/README.md": "8f90e2bfe82cab0e26f864d9bb9c9947c7243e0097385a52086222615dcae289",
-      "reproducers/downlink-imsi-extractor/bin/downlink-imsi-build": "d71221344e3f2c3720f41d52fbfeb28f868c3c885a8cf36f128d0e699b08fb79",
-      "reproducers/downlink-imsi-extractor/bin/downlink-imsi-run": "cd313980f4952da7b3fc11370301848519be4e15f987b4c90ee1ad23cf2bbd59",
-      "reproducers/nas-counter-desynchronization/analysis/verify_live.py": "3c1d9c01b5f73f19ef6961ffa4f34cbb2d08ec0800cdb8d9c1168695613ff7f8",
-      "reproducers/nas-counter-desynchronization/bin/nas-counter-desync-build": "7d5e44b831d6454a454bdbcd1d0bcdf5d4ebb42b44aabad85ae3178a459be745",
-      "reproducers/nas-counter-desynchronization/bin/nas-counter-desync-run": "aeff548229bfe898de1e736b59caac3379ff7b626f8de176859b0ac9a39ceede",
-      "reproducers/rrc-signaling-storm/bin/rss-broker-witness": "9289146b25a63e8d58c052c7bfb07d460452bfd8ad9658a6520219668055fc67",
+      "reproducers/downlink-imsi-extractor/bin/downlink-imsi-build": "145e1f04b99c6b5fdea8eb068402b3d315e06ab04c305e85aa07cd8ae47c216b",
+      "reproducers/downlink-imsi-extractor/bin/downlink-imsi-run": "b0863c8390022a1a918d5f0211575ba982450019a17d1adc0fc0633c98c6fde0",
+      "reproducers/nas-counter-desynchronization/analysis/verify_live.py": "bf64b1fdd6cdc092a1723f3e450c452e9471ee5d19e3bd0c4096340f8ad2fc16",
+      "reproducers/nas-counter-desynchronization/bin/nas-counter-desync-build": "2d3234f8817c18d6fcc3d83a08521ec263f2859d9ac35aa5421cff6294c0c0c0",
+      "reproducers/nas-counter-desynchronization/bin/nas-counter-desync-run": "037ee4c0c6617367678046d3a88f2749c53c3b92ac38a5110ff0bd6caaf4aeca",
+      "reproducers/rrc-signaling-storm/bin/rss-broker-witness": "68006aaae7c30491f2c2a14eb5791e326955c231bdb14d20cb23185455ce43f9",
       "reproducers/rrc-signaling-storm/bin/rss-build": "71f19e29bc1c674c3c15c5db7a80d160fe6231debbd54b65ff8832726f561cee",
       "reproducers/rrc-signaling-storm/bin/rss-doctor": "0f8624e8f05b68293742788860d6a76eb9408a0b264c02065d23b7f10fefcc9a",
       "reproducers/rrc-signaling-storm/patch/oai-broker-control-gate.patch": "fd54a5774b7f022cd36e5bcf4546eb2ea569a6dc4cab6470a13dd2552dabf75e",
@@ -30,41 +37,37 @@
       "reproducers/rrc-signaling-storm/reference/README.md": "4f808412b4d2c1fecdf0a7f33e2a94ff30e4b9cb808e6d53d5d4330a2f1d88eb",
       "reproducers/rrc-signaling-storm/reference/bin/oai-rfsim-zmq-bridge": "b18b33faec8ad9da9d5dc32fe36d1f654cf4310208ec9132728fcbc4c31db98e",
       "reproducers/rrc-signaling-storm/reference/bin/reference-run": "e4cb7184dee4ab89aebe79cf4580416776b745abe704cf532924ea04f138ad7c",
-      "reproducers/ue-capability-hijacking/bin/ue-capability-build": "172401d084334d9e2ab47986e32845d7f4c2a91be711d94e6db6ac83d35f5b58",
-      "reproducers/ue-capability-hijacking/bin/ue-capability-run": "c4fdec7d1e61e60aa84becb9bf29c17040fe2c9e80081d5a06edc76aee108d17",
-      "reproducers/uplink-dos/analysis/verify_registration_failure_live.py": "3d8a128aa6a2e924178763dbe642d079073b4921e66228fce79e3a5c4c36a3cb",
-      "reproducers/uplink-dos/bin/uplink-build": "993c86afe69012b029c2de315387b26f0de7eaf25b6e5b046f3e9bc5efe5e515",
-      "reproducers/uplink-dos/bin/uplink-credential-flood-run": "0ac60b7e691960c4bbb9812e1b2d1f982fd506b52d2ed257b7fc54b7b5cb0e92",
-      "run.sh": "6c2b2daa1831422a4e06974e34604b6edf9697f8589a616ae0d32b59289d6df7",
-      "tests/test_reference_ctl.py": "55e09b99230987d300b86ea67735e228907a0f94e0ff75e9b515cde1a9dff54a",
-      "tools/ctl.sh": "88a3dd2dd23af38273e5863b4e3f5f70c01a8ea49150057b6a319a666924ea61",
-      "tools/p5-live-e2e": "31c840931bd4d86f15ac6caee2405f3f3cdb6161a30912327bba91a3f026611f",
-      "tools/reproctl.py": "72fbbae3611f39746eb904cf772dd616b20e14e4594d84e7ddafab857638570d",
-      "tools/verify_live_e2e.py": "d931448878c3832476967460377e9c00046902926b0f320ec9100fa17448330f",
-      "workloads/normal-ue/bin/normal-ue": "2fbd7dff551ec78a9b17bc5d20a1103dc6f34e5d8957f9814f43201d87ed8cb2",
-      "workloads/normal-ue/bin/normal-ue-build": "bb05c53717dc3d0f2eea9033ef0b5be55970b53a5b81cc7fd04ea8c45022199e",
-      "workloads/normal-ue/bin/same-cell-run": "90694b3db0b65bbeb41c8a617b926aecad3e3319971c92e6c50ffe5306814bb6",
+      "reproducers/ue-capability-hijacking/bin/ue-capability-build": "209f3948516bdcd77ce5cb071b2c753e4def6a21f15ae59c1646e17a878bb7e0",
+      "reproducers/ue-capability-hijacking/bin/ue-capability-run": "1227300e07186f6603f1f10459db77b838c5020d4398b75ecff8ad5f26bbb537",
+      "reproducers/uplink-dos/analysis/verify_registration_failure_live.py": "e7fd887961222fd4502b4f400a8271eaf590523c2fa24105fd2de6b4a528d78c",
+      "reproducers/uplink-dos/bin/uplink-build": "9eff0bcaa4fdd74a250f634bb7de57715317175f7738d248e124d54db15ff0d6",
+      "reproducers/uplink-dos/bin/uplink-credential-flood-run": "433dd90f9cbc21e8584f7026f6b44f880d375da541e41a90933856d575137727",
+      "reproducers/uplink-imsi-extractor/bin/uplink-imsi-build": "13dada2e8dea7aac55acabc9e442fdaa0f66fe91aa05afdd820596ba9d68f7be",
+      "reproducers/uplink-imsi-extractor/bin/uplink-imsi-run": "1c5ca499e14c1d16840b75870e508ccbac1b9d6816bce47c28d1ea801814c274",
+      "run.sh": "347e02abb556c575fac5aa6291a5630e90a9f126f836a72934788c58506f4053",
+      "tests/test_reference_ctl.py": "b2df25eed4e410a31dc9487d727ad4b53435c983a97146e90c2510029144043b",
+      "tools/ctl.sh": "8fcab4421682526f4bdc4f76dd41f8a5be6eff08bc278a8322d0961fe47e482c",
+      "tools/p5-live-e2e": "3900391a5d745028b7b2878d936d8bcd62bab2fe7b4d5e34f4a2e0225a5f74fc",
+      "tools/reproctl.py": "9ffbf51a65b4d26d21f095465b4239a0f6c6aaaeb8e34b66536b9323b0a04b8c",
+      "tools/verify_live_e2e.py": "82a3a5d847eb4022c1a0bcf6a96fa898c73e52dda9e07aef45de8ee9ae028e92",
+      "workloads/normal-ue/bin/normal-ue": "c545b67a4f2ae42b9bccdbbce526a1621965503a05185570514c39f7816ea591",
+      "workloads/normal-ue/bin/normal-ue-build": "fda8e91c23a240f3a71a67eae39432e84ca6a58484e451f120e6cae501fc4cd4",
+      "workloads/normal-ue/bin/same-cell-run": "b8853e20ed43240aa340a8f2a316e832f4b5cea01dd046b0186e3e33bd84e8c8",
       "workloads/normal-ue/conf/du-broker-default.yaml.example": "921b40aa8311809617d5284e96f1a68a54f9a64d6c94859c3f9883a3036cca75",
       "workloads/normal-ue/patch/normal-multi-ru.patch": "422c6eabcc86f7c3e2d9171ef5d08b882f0a59bccda0a4782a4acb6a6a0103fa",
       "workloads/normal-ue/patch/normal-probe-phase.patch": "011b4c1cb1c06f95810f685025582568064f8ffbc8972aeac2f93b50bf3dd6f2",
+      "workloads/normal-ue/patch/normal-ra-stagger-w38.patch": "8ebffa9ebf5f0973a66f72147c767c366cf289a9f917177d79bb1fbcdea199a2",
       "workloads/normal-ue/patch/normal-reconnect-w38.patch": "fd8127a819bc1811df10bbda74e14bb8b4cc741dfecf15621e05d71c1df24eab",
       "workloads/normal-ue/patch/normal-safe-initial-ra.patch": "e8f04624e2eebb4cdbeba8bd4ade37cb7685e00e5a81c32609dcb31c7b782fea",
       "workloads/normal-ue/patch/normal-tun-suffix.patch": "748415a532e02b42ddc9f4a29ca01a1a4c4d35b0bf57a9facb3d26cbc9821ffd",
       "workloads/normal-ue/patch/same-cell-ra-gate-w38.patch": "93f8955bd615bea444a59eb49e48b60a7fe314c6eae2fc7d0f4b6b38efb5cbf4",
-      "workloads/normal-ue/tools/same_cell_broker.py": "d5215c0d64cd72725af7c2facdbed9100dc1d886a1e0e2d6dd0dbbd6a0da9679"
+      "workloads/normal-ue/tools/same_cell_broker.py": "d97d1391b808948361236bc390fa6a528bee499c7f522c45628a136f462eaf1c"
     }
   },
-  "detector": {
-    "repository": "https://github.com/portranproject/detection",
-    "commit": "766f5569d0ddb425c14bf210a31c38ac60eceef9"
-  },
+  "schema": "ran-reproducer.integration-lock.v1",
   "telemetry": {
-    "repository": "https://github.com/portranproject/telemetry",
     "commit": "7550153a58a993942303bd3d4a6cd635b664468b",
-    "period_ms": 100
-  },
-  "dashboard": {
-    "repository": "https://github.com/portranproject/dashboard",
-    "commit": "01a1a44a12ed7b3b6a1fe7465849d1f3daa41e20"
+    "period_ms": 100,
+    "repository": "https://github.com/portranproject/telemetry"
   }
 }

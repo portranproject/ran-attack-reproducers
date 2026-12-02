@@ -5,6 +5,10 @@ UE_CFG=/root/oai_nrue.conf
 UECAP=/root/OAI-uplink-dos-w38/targets/PROJECTS/GENERIC-NR-5GC/CONF/uecap_ports1.xml
 DU_CTL=/root/workspace/ctl.sh
 
+# 탐지 판정을 어디서 얻는가. 기본은 CU 에 접속하지 않는 방식임
+#	external  CU 에서 이미 돌고 있는 계측기와 탐지 엔진이 판정을 냄. 이 러너는 CU 에 접속하지 않음
+#	cu-remote  이 러너가 CU 에 접속해 계측기와 탐지 엔진을 띄움. 아래 CU_HOST 와 SSH_KEY 가 필요함
+CU_EVIDENCE=external
 CU_HOST=ubuntu@172.31.5.10
 CU_CTL=/root/workspace/ctl.sh
 CU_CFG=/root/OCUDU/configs/cu.yaml
@@ -25,7 +29,10 @@ PING_COUNT=5
 RECOVERY_MAX_PINGS=10
 
 # 무효·위조 자격증명 플러드형 실제 UE 경로
-CREDENTIAL_FLOOD_UE_CFG=/root/oai-invalid-subscriber.conf
+# 등록된 IMSI 에 틀린 키를 쓰는 단말 설정. 망이 인증을 걸고 인증 거절로 끝내므로 한 연결이
+# 약 100 ms 살아 있어 등록 요청을 더 실을 수 있다. 코어에 없는 IMSI 는 인증 없이 바로
+# 등록 거절(원인 11)을 받고 연결이 3~5 ms 만 살아 있어 추가분이 와이어에 닿지 못했다
+CREDENTIAL_FLOOD_UE_CFG=/root/ran-testbed/ue/wrong-key.conf
 UPLINK_CREDENTIAL_FLOOD_RUN_ROOT=/root/uplink-credential-flood-runs
 UPLINK_CREDENTIAL_FLOOD_RAW_ROOT=/root/uplink-credential-flood-raw
 CU_PLATFORM_ROOT=/home/ubuntu/portran-e2e-20261113

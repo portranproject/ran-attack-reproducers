@@ -4,7 +4,7 @@
 
 공통 기반인 OAI·OCUDU·Open5GS는 공격 레퍼런스가 아니라 실행 환경이다. 탐지 임계값과 경보 조건은 `integration.lock.json`에 고정한 [production detector](https://github.com/portranproject/detection/tree/766f5569d0ddb425c14bf210a31c38ac60eceef9)의 실제 규칙을 따른다.
 
-## 실제 프로토콜 또는 프로토콜 결과를 만드는 모듈 (L3 7종 + 레거시 `uplink-dos`)
+## 실제 프로토콜 또는 프로토콜 결과를 만드는 모듈 (L3 7종 + 레거시 `uplink-dos` + `AN-02`)
 
 ### L3-01-V — RRC UE 컨텍스트 고갈
 
@@ -35,7 +35,7 @@
 - **레퍼런스**: [3GPP TS 24.501 보관소](https://www.3gpp.org/ftp/Specs/archive/24_series/24.501/), production detector L3-21 규칙, p5 F1 Registration Reject 실측 원문
 - **참고한 부분**: NAS 무결성 실패 처리, L3-21 집계 대상(Reject·AuthenticationFailure)과 문턱(`10초/10건`), 관측된 거절 순서.
 - **비도입 부분**: 공개 RF 송신 우위 공격 코드는 포팅하거나 성공 근거로 쓰지 않았다.
-- **자체 구현**: 첫 Service Request MAC 1비트 단발 변조 에뮬레이터(`uplink-dos`), 10개 RAN 연결에서 실제 Registration Reject를 만드는 실패 플러드 runner(`uplink-credential-flood`), `same-cell` 정상 UE 5대 공존 및 종단 봉인.
+- **자체 구현**: 첫 Service Request MAC 1비트 단발 변조 에뮬레이터(`uplink-dos`), 10개 RAN 연결에서 실제 Registration Reject를 만드는 실패 플러드 runner(`uplink-credential-flood`), `same-cell` 정상 UE 풀 공존 및 종단 봉인.
 - **주장 한계**: 두 변형 모두 RF 원인은 미관측이다. L3-21 실패 플러드는 1대 UE의 반복 연결이며 물리 UE 10대나 서비스 거부를 뜻하지 않는다.
 
 ### L3-24 — 비정상 Identity Response·식별자 노출
@@ -62,15 +62,22 @@
 - **자체 구현**: OAI w38 UE가 요청되지 않은 NAS `SecurityModeReject`를 one-shot으로 실제 `UE → ZMQ → DU/CU → TeleRAN → production detector` 경로에 송신하고 동일 context의 선행 SMC 부재를 검증한다(`p5` live 3/3 및 `p1` same-cell 3/3 통과).
 - **주장 한계**: 프로토콜 결과 에뮬레이션이다. MITM, invalid SMC 실제 수신, 8-bit NAS counter wrap, 서비스 거부는 미관측이다.
 
-## production detector 입력만 만드는 모듈 (AN 6종)
+### AN-02 — 상향 식별자 불일치 후 SUCI 노출
 
-아래 6개는 외부 공격 코드를 가져온 도구가 아니다. 논문·공개 저장소에서 탐지해야 할 메시지 상태를 추출하고 production detector 입력 계약과 임계값에 맞게 `hello`·`ue_evt`·`kpm2` 시퀀스를 `tools/generate_rule_signal.py`로 독립 작성했다. 모든 결과는 `live_protocol_path_observed=false`, `rf_cause_observed=false`, `service_denial_observed=false`다.
+- **레퍼런스**: [5G-Spector 고정 소스](https://github.com/5GSEC/5G-Spector/tree/63e94b9ad8860298894ed7a94e52f00faea02719), [논문](https://www.csl.sri.com/users/gehani/papers/NDSS-2024.5G-Spector.pdf), TS 24.501 §5.4.3.2, TS 38.331 §5.3.3.3.
+- **참고한 부분**: 등록 요청의 임시 식별자를 망이 모르는 값으로 만들면 망이 영구 식별자를 요구하는 흐름.
+- **비도입 부분**: 외부 공격 코드를 복사하지 않았고 RF overshadowing 과 MITM 중계는 구현하지 않았다.
+- **자체 구현**: OAI w38 UE 5대가 등록 요청의 `5G-TMSI` 와 RRC 의 `ng-5G-S-TMSI-Part1` 에 같은 값을 실어 AMF 가 SUCI 를 요구하게 만들고, 단말 로그와 tshark 와이어 관측을 따로 세어 둘 다 맞을 때만 성립으로 판정한다. 두 계층을 같이 바꾸는 것은 AMF 가 NGAP 의 5G-S-TMSI 를 먼저 조회한다는 실측에서 나왔다.
+- **주장 한계**: 프로토콜 결과 에뮬레이션이다. 공격자의 IMSI 획득은 미관측이며, 이 테스트베드의 SUCI 은닉이 null scheme 이라 Profile A 또는 B 배치에서는 식별 절차가 열리는 것까지만 성립한다.
+
+## production detector 입력만 만드는 모듈 (AN 5종)
+
+아래 5개는 외부 공격 코드를 가져온 도구가 아니다. 논문·공개 저장소에서 탐지해야 할 메시지 상태를 추출하고 production detector 입력 계약과 임계값에 맞게 `hello`·`ue_evt`·`kpm2` 시퀀스를 `tools/generate_rule_signal.py`로 독립 작성했다. 모든 결과는 `live_protocol_path_observed=false`, `rf_cause_observed=false`, `service_denial_observed=false`다.
 
 | 룰·모듈 | 레퍼런스 | 참고한 부분 | 자체 구현과 한계 |
 |---|---|---|---|
 | AN-01 인증 동기 실패 | [LTEInspector 고정 소스](https://github.com/relentless-warrior/LTEInspector/tree/033184ce35f2dee31ed1103c1289a57d48579b2a), [5G-Spector 논문](https://www.csl.sri.com/users/gehani/papers/NDSS-2024.5G-Spector.pdf) | AuthenticationFailure cause 21과 재인증 흐름 | 정상/이상 시퀀스 생성·replay. 실제 USIM/코어 SQN 비동기화는 미수행 |
 | AN-06a NAS 카운터 reset 계열 | [5G-Spector 논문](https://www.csl.sri.com/users/gehani/papers/NDSS-2024.5G-Spector.pdf) | 보안 수립 뒤 동일 UE의 AuthenticationRequest·NAS SMC 재등장 | same-context 입력, matched 판정·봉인. 실제 counter reset과 수락은 미관측 |
-| AN-02 GUTI 불일치 후 상향 식별자 요청 결과 | [5G-Spector 고정 소스](https://github.com/5GSEC/5G-Spector/tree/63e94b9ad8860298894ed7a94e52f00faea02719), [논문](https://www.csl.sri.com/users/gehani/papers/NDSS-2024.5G-Spector.pdf) | GUTI 등록 뒤 IdentityRequest 반복 탐지 상태 | 가명화된 반복 입력과 threshold-bound control. RF·실제 IMSI 획득은 미관측 |
 | AN-04 짧은 RRC 연결 반복 | [LTEInspector 고정 소스](https://github.com/relentless-warrior/LTEInspector/tree/033184ce35f2dee31ed1103c1289a57d48579b2a), 팀 AN-04 계약 | 동일 임시 식별자의 짧은 연결 lifecycle 반복 | 연결·서비스·해제 시퀀스와 임계값 대조군. live RRC 반복·원인은 미주장 |
 | AN-07 RRC 거절·해제 투옥 계열 | [5G-Spector 논문](https://www.csl.sri.com/users/gehani/papers/NDSS-2024.5G-Spector.pdf) | rogue gNB 계열의 반복 RRC 미완료·release 결과 | 동일 Part1 가명의 미완료 lifecycle 입력과 판정. rogue gNB·투옥은 미관측 |
 | AN-08 TAC 조작·가짜 기지국 복귀 신호 | [SigOver](https://www.usenix.org/conference/usenixsecurity19/presentation/yang-hojoon) | overshadowing·TAC 조작 뒤 단말 복귀 등록 결과 | known-UE seed 5개 mobility registration burst와 대조군. TAC 송출·RF 우위는 미관측 |
@@ -82,7 +89,7 @@
 - 외부 코드를 직접 포팅한 핵심 사례는 `L3-01-V` RRC UE 컨텍스트 고갈이다.
 - `L3-20` Blind DoS, `L3-01-O` 인증 응답 미전송형, `L3-21` 실패 플러드는 공개 연구·표준·실측 원문에 맞춰 OAI w38 구현·오케스트레이션·판정기를 새로 만들었다.
 - `L3-24`, `L3-14`, `L3-06`, 레거시 `uplink-dos`는 원래 RF·MITM 원인 대신 실제 프로토콜 경로의 결과 또는 관측을 UE에서 재현했다.
-- AN 6종은 논문 기반 메시지 시퀀스를 detector에 재생하는 회귀 fixture이며 실제 공격 UE나 RF 공격이 아니다.
+- AN 회귀 fixture 5종은 논문 기반 메시지 시퀀스를 detector에 재생하는 회귀 fixture이며 실제 공격 UE나 RF 공격이 아니다.
 
 ## 레퍼런스 도구 실행 (외부 공개 구현, 2026-11-20)
 

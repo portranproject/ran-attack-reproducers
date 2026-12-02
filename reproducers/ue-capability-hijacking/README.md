@@ -41,7 +41,7 @@ OAI UE                       OCUDU DU/CU (F1AP)
 ./tools/ctl.sh run ue-capability emulation cap-emu-01 --profile p5 --enable
 ./tools/ctl.sh campaign ue-capability cap-camp-01 --profile p5 --enable
 
-# 정상 UE 5대 same-cell E2E 실행 (p1/p5)
+# 정상 UE 풀과 같은 셀에서 same-cell E2E 실행 (p1/p5)
 ./tools/ctl.sh same-cell run ue-capability --profile p1 --mode control --run-id sc-cap-ctrl-1
 ./tools/ctl.sh same-cell run ue-capability --profile p1 --mode emulation --run-id sc-cap-emu-1 --enable
 ```
